@@ -24,7 +24,7 @@ permissions:
 jobs:
   macos-app:
     name: Build · Sign · Notarize · Release
-    runs-on: macos-14    # arm64 (M1) — matches darwin_arm64 static lib target
+    runs-on: macos-latest    # arm64 — matches darwin_arm64 static lib target
 
     steps:
       - uses: actions/checkout@v4
