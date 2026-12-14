@@ -37,6 +37,7 @@ ENTITLEMENTS:= tools/bundle/side-huddle.entitlements
 # Ad-hoc signing identity for local dev bundles.
 # package.sh uses the hardcoded Developer ID Application for real releases.
 SIGN_ID     ?= -
+BUNDLE_ID   ?= com.jdurvalino.side-huddle
 
 # Version: prefer the latest git tag, else Cargo workspace version.
 APP_VERSION ?= $(shell git describe --tags --abbrev=0 2>/dev/null \
@@ -88,7 +89,7 @@ bundle: go-lib tools/bundle/SideHuddle.icns
 	go build -a -o $(APP_DIR)/Contents/MacOS/SideHuddle ./cmd/side-huddle
 	cp $(INFO_PLIST) $(APP_DIR)/Contents/Info.plist
 	cp tools/bundle/SideHuddle.icns $(APP_DIR)/Contents/Resources/SideHuddle.icns
-	plutil -replace CFBundleIdentifier          -string "com.ms.side-huddle"  $(APP_DIR)/Contents/Info.plist
+	plutil -replace CFBundleIdentifier          -string "$(BUNDLE_ID)"        $(APP_DIR)/Contents/Info.plist
 	plutil -replace CFBundleShortVersionString  -string "$(APP_VERSION)"      $(APP_DIR)/Contents/Info.plist
 	codesign --force --options runtime          \
 		--entitlements $(ENTITLEMENTS)          \

@@ -1,7 +1,8 @@
 name: Release macOS App
 
-# Fires on any v* tag push.
-# Produces a signed, notarized, stapled DMG published as a GitHub Release.
+# Fires on any v* tag push and publishes the DMG as a GitHub Release.
+# With the Apple secrets below the DMG is signed and notarized; without them
+# it is ad-hoc signed (Gatekeeper asks the user to allow the first launch).
 #
 #   git tag v0.3.0 && git push origin v0.3.0
 #
@@ -44,13 +45,19 @@ jobs:
           APPLE_CERTIFICATE_P12:       ${{ secrets.APPLE_CERTIFICATE_P12 }}
           APPLE_CERTIFICATE_PASSWORD:  ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
           APPLE_APP_PASSWORD:          ${{ secrets.APPLE_APP_PASSWORD }}
+          APPLE_DEVELOPER_ID:          ${{ vars.APPLE_DEVELOPER_ID }}
+          APPLE_TEAM_ID:               ${{ vars.APPLE_TEAM_ID }}
+          APPLE_ID:                    ${{ vars.APPLE_ID }}
         run: |
           VERSION="${GITHUB_REF_NAME#v}"
           bash packaging/macos/package.sh arm64 "$VERSION"
+          shasum -a 256 dist/*.dmg | tee dist/SHA256SUMS.txt
 
       - name: Create GitHub Release
         uses: softprops/action-gh-release@v2
         with:
-          files:                   dist/SideHuddle-*.dmg
+          files: |
+            dist/*.dmg
+            dist/SHA256SUMS.txt
           generate_release_notes:  true
           fail_on_unmatched_files: true

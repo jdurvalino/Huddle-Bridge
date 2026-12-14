@@ -11,10 +11,22 @@ extern void shOverlayAction(const char *action);
 @interface _SHOverlayDelegate : NSObject <WKScriptMessageHandler>
 @end
 
+static void overlay_fit_height(CGFloat h);
+static void overlay_begin_drag(void);
+
 @implementation _SHOverlayDelegate
 - (void)userContentController:(WKUserContentController *)ucc
       didReceiveScriptMessage:(WKScriptMessage *)msg {
-    NSString *action = (NSString *)msg.body ?: @"";
+    NSString *action = [msg.body isKindOfClass:[NSString class]] ? (NSString *)msg.body : @"";
+    // Window-chrome messages are handled here and never reach Go.
+    if ([action hasPrefix:@"size:"]) {
+        overlay_fit_height([[action substringFromIndex:5] doubleValue]);
+        return;
+    }
+    if ([action isEqualToString:@"drag"]) {
+        overlay_begin_drag();
+        return;
+    }
     shOverlayAction(action.UTF8String);
 }
 @end
@@ -33,12 +45,12 @@ static NSString *overlayHTML = @"<!DOCTYPE html>"
 "html,body{background:transparent;width:100%;height:100%;overflow:hidden;"
 "font-family:-apple-system,BlinkMacSystemFont,'SF Pro Text',sans-serif;"
 "-webkit-font-smoothing:antialiased}"
-"#card{position:absolute;top:12px;right:20px;left:20px;"
+"#card{position:absolute;top:6px;right:6px;left:6px;cursor:grab;"
 "background:rgba(28,28,30,0.93);"
 "backdrop-filter:blur(24px) saturate(180%);"
 "-webkit-backdrop-filter:blur(24px) saturate(180%);"
 "border-radius:14px;border:0.5px solid rgba(255,255,255,0.1);"
-"box-shadow:0 4px 20px rgba(0,0,0,0.45);"
+"box-shadow:0 2px 6px rgba(0,0,0,0.4);"
 "padding:13px 15px;"
 "transform:translateX(120%) scale(0.95);opacity:0;"
 "transition:transform 0.3s cubic-bezier(0.34,1.56,0.64,1),opacity 0.25s ease}"
@@ -73,6 +85,11 @@ static NSString *overlayHTML = @"<!DOCTYPE html>"
 "<script>"
 "var iv=null,sec=0;"
 "function s(a){window.webkit.messageHandlers.sh.postMessage(a)}"
+"function fit(){var c=document.getElementById('card');"
+"s('size:'+Math.ceil(c.offsetTop+c.offsetHeight+6))}"
+"document.addEventListener('mousedown',function(e){"
+"if(e.button!==0||e.target.closest('button'))return;"
+"e.preventDefault();s('drag')});"
 "function setState(d){"
 "clearInterval(iv);iv=null;sec=0;"
 "document.getElementById('tm').textContent='';"
@@ -90,22 +107,92 @@ static NSString *overlayHTML = @"<!DOCTYPE html>"
 "el.textContent=b.label;el.className=b.p?'p':'sec';"
 "el.onclick=function(){s(b.a)};document.getElementById('bt').appendChild(el)"
 "});"
-"document.getElementById('card').classList.add('on')"
+"document.getElementById('card').classList.add('on');"
+"fit()"
 "}"
 "</script></body></html>";
 
 // ── C API ──────────────────────────────────────────────────────────────────
 
+static const CGFloat kOverlayW = 412;   // card 400 + 6 px margin each side
+static const CGFloat kOverlayH = 152;   // initial height; shrinks to the card via fit()
+static NSString *const kOverlayPosKey = @"SHOverlayTopRight";
+
+// The screen that holds point p, else the main screen.
+static NSScreen *overlay_screen_for(NSPoint p) {
+    for (NSScreen *sc in [NSScreen screens]) {
+        if (NSPointInRect(p, sc.frame)) return sc;
+    }
+    return [NSScreen mainScreen];
+}
+
+// Top-right corner of the panel: the one the user dragged it to, else the
+// top-right of the screen that has the menu bar focus.
+static NSPoint overlay_anchor(void) {
+    NSString *saved = [[NSUserDefaults standardUserDefaults] stringForKey:kOverlayPosKey];
+    if (saved.length) {
+        NSPoint p = NSPointFromString(saved);
+        for (NSScreen *sc in [NSScreen screens]) {
+            if (NSPointInRect(NSMakePoint(p.x - 1, p.y - 1), sc.visibleFrame)) return p;
+        }
+    }
+    NSRect vf = [NSScreen mainScreen].visibleFrame;
+    return NSMakePoint(NSMaxX(vf) - 2, NSMaxY(vf) - 2);
+}
+
+// Keep the panel's top-right corner fixed and size it to the visible card,
+// so the transparent part of the window no longer swallows clicks.
+static void overlay_fit_height(CGFloat h) {
+    if (!_gOverlay || h < 20) return;
+    NSRect f = _gOverlay.frame;
+    NSRect nf = NSMakeRect(NSMinX(f), NSMaxY(f) - h, NSWidth(f), h);
+    [_gOverlay setFrame:nf display:YES];
+}
+
+static void overlay_save_position(void) {
+    NSRect f = _gOverlay.frame;
+    [[NSUserDefaults standardUserDefaults]
+        setObject:NSStringFromPoint(NSMakePoint(NSMaxX(f), NSMaxY(f)))
+           forKey:kOverlayPosKey];
+}
+
+// Move the panel with the mouse until the button is released.  Started from
+// the web view's mousedown, which reaches us asynchronously, so bail out if
+// the button is already up.
+static id _gDragMonitor = nil;
+static void overlay_begin_drag(void) {
+    if (!_gOverlay || _gDragMonitor) return;
+    if (([NSEvent pressedMouseButtons] & 1) == 0) return;
+    NSPoint startMouse  = [NSEvent mouseLocation];
+    NSPoint startOrigin = _gOverlay.frame.origin;
+    _gDragMonitor = [NSEvent addLocalMonitorForEventsMatchingMask:
+                        NSEventMaskLeftMouseDragged | NSEventMaskLeftMouseUp
+                     handler:^NSEvent *(NSEvent *ev) {
+        NSPoint m = [NSEvent mouseLocation];
+        NSPoint o = NSMakePoint(startOrigin.x + (m.x - startMouse.x),
+                                startOrigin.y + (m.y - startMouse.y));
+        [_gOverlay setFrameOrigin:o];
+        if (ev.type == NSEventTypeLeftMouseUp) {
+            // Snap back inside the screen the mouse ended on.
+            NSRect vf = overlay_screen_for(m).visibleFrame;
+            NSRect f  = _gOverlay.frame;
+            f.origin.x = MAX(NSMinX(vf), MIN(f.origin.x, NSMaxX(vf) - NSWidth(f)));
+            f.origin.y = MAX(NSMinY(vf), MIN(f.origin.y, NSMaxY(vf) - NSHeight(f)));
+            [_gOverlay setFrameOrigin:f.origin];
+            overlay_save_position();
+            [NSEvent removeMonitor:_gDragMonitor];
+            _gDragMonitor = nil;
+        }
+        return ev;
+    }];
+}
+
 void overlay_ensure_created(void) {
     if (_gOverlay) return;
 
-    NSRect screen = [NSScreen mainScreen].visibleFrame;
-    CGFloat w = 440, h = 152;
-    NSRect frame = NSMakeRect(
-        NSMaxX(screen) - w - 8,
-        NSMaxY(screen) - h - 8,
-        w, h
-    );
+    CGFloat w = kOverlayW, h = kOverlayH;
+    NSPoint tr = overlay_anchor();
+    NSRect frame = NSMakeRect(tr.x - w, tr.y - h, w, h);
 
     _gOverlay = [[NSPanel alloc]
         initWithContentRect:frame
@@ -117,7 +204,8 @@ void overlay_ensure_created(void) {
     _gOverlay.opaque              = NO;
     _gOverlay.backgroundColor     = [NSColor clearColor];
     _gOverlay.hasShadow           = NO;
-    // ignoresMouseEvents intentionally NOT set — NSNonactivatingPanel handles focus correctly
+    // ignoresMouseEvents intentionally NOT set — the panel is sized to the card
+    // (see overlay_fit_height), so it only takes clicks on what is visible.
     _gOverlay.collectionBehavior  =
         NSWindowCollectionBehaviorCanJoinAllSpaces |
         NSWindowCollectionBehaviorStationary       |
@@ -131,6 +219,7 @@ void overlay_ensure_created(void) {
 
     _gWebView = [[WKWebView alloc] initWithFrame:NSMakeRect(0, 0, w, h) configuration:cfg];
     [_gWebView setValue:@NO forKey:@"drawsBackground"];
+    _gWebView.autoresizingMask = NSViewWidthSizable | NSViewHeightSizable;
     _gOverlay.contentView = _gWebView;
 
     [_gWebView loadHTMLString:overlayHTML baseURL:nil];

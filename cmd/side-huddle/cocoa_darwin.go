@@ -15,6 +15,8 @@ void sh_cocoa_set_recording(int recording, const char *app, const char *title);
 const char *sh_cocoa_find_meeting_title(const char *app);
 uint32_t sh_cocoa_find_meeting_window_id(const char *app);
 int sh_cocoa_window_exists(uint32_t window_id);
+int sh_pref_bool(const char *key);
+char *sh_pref_string(const char *key);
 */
 import "C"
 
@@ -97,4 +99,23 @@ func cocoaFindMeetingWindowID(app string) uint32 {
 // still present in the full window list (including hidden/minimized windows).
 func cocoaWindowExists(id uint32) bool {
 	return C.sh_cocoa_window_exists(C.uint32_t(id)) != 0
+}
+
+// prefBool reads a boolean user preference set from the menu (NSUserDefaults).
+func prefBool(key string) bool {
+	ck := C.CString(key)
+	defer C.free(unsafe.Pointer(ck))
+	return C.sh_pref_bool(ck) != 0
+}
+
+// prefString reads a string user preference; "" when unset.
+func prefString(key string) string {
+	ck := C.CString(key)
+	defer C.free(unsafe.Pointer(ck))
+	cv := C.sh_pref_string(ck)
+	if cv == nil {
+		return ""
+	}
+	defer C.free(unsafe.Pointer(cv))
+	return C.GoString(cv)
 }

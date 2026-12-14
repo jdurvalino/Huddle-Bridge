@@ -19,12 +19,21 @@ import (
 	"os/user"
 	"path/filepath"
 	"regexp"
+	"sort"
 	"strconv"
 	"strings"
 	"syscall"
 	"time"
 
 	sh "github.com/kenotron-ms/side-huddle/bindings/go"
+)
+
+// ── Preferences (set from the menu bar; NSUserDefaults on macOS) ─────────────
+
+const (
+	prefAutoRecord  = "SHAutoRecord"
+	prefTranscribe  = "SHTranscribeLocally"
+	prefWhisperLang = "SHWhisperLanguage"
 )
 
 // ── Speaker timeline ──────────────────────────────────────────────────────────
@@ -103,10 +112,14 @@ func runListener() {
 			// starts recording.  recordingStarted is set when the user confirms
 			// so SpeakerChanged offsets reflect actual recording time.
 			go func() {
-				overlayMeetingDetected(app)
-				if !waitOverlayRecord() {
-					fmt.Println("   skipping.")
-					return
+				if prefBool(prefAutoRecord) {
+					fmt.Println("   auto-record is on.")
+				} else {
+					overlayMeetingDetected(app)
+					if !waitOverlayRecord() {
+						fmt.Println("   skipping.")
+						return
+					}
 				}
 				recordingStarted = time.Now()
 				fmt.Println("   recording.")
@@ -177,6 +190,16 @@ func runListener() {
 			fmt.Printf("    self   → %s\n\n", organized.SelfPath)
 			printTimeline(timeline, recordingStarted)
 			durationSec := int(time.Since(recordingStarted).Seconds())
+			// meeting.json is written last so watchers (e.g. a pipeline that
+			// picks up the WAVs) can treat its presence as "recording complete".
+			if err := writeMeetingJSON(organized, meeting, timeline, recordingStarted, time.Now()); err != nil {
+				fmt.Fprintf(os.Stderr, "⚠️   meeting.json: %v\n", err)
+			}
+			if !prefBool(prefTranscribe) {
+				overlayRecordingSavedNoTranscribe(durationSec)
+				timeline = timeline[:0]
+				return
+			}
 			overlayRecordingSaved(durationSec)
 			// Snapshot state for the transcription goroutine — a new meeting
 			// can start before the user taps Transcribe, so we freeze the current
@@ -217,9 +240,15 @@ func runListener() {
 	// Keep the listener alive across meetings — this is a menu-bar agent, not
 	// a one-shot. RecordingReady handles save + overlay inline; we just wait
 	// here for ⌘Q (→ cocoaTerminate) or SIGINT to shut down cleanly.
-	select {
-	case <-quit:
-		fmt.Println("\nshutting down…")
+	for {
+		select {
+		case <-gStopRecordingCh:
+			fmt.Println("⏹   stop requested from the menu")
+			listener.StopRecording()
+		case <-quit:
+			fmt.Println("\nshutting down…")
+			return
+		}
 	}
 }
 
@@ -302,8 +331,8 @@ func offerTranscription(ev *sh.Event, m meetingState, timeline []speakerEntry, r
 	// .en.bin variants are English-only: whisper-cli silently ignores -l for
 	// them. Surface a warning so users don't wonder why their WHISPER_LANG
 	// setting produced English output.
-	if lang := os.Getenv("WHISPER_LANG"); lang != "" && lang != "en" && strings.HasSuffix(modelPath, ".en.bin") {
-		fmt.Printf("⚠️   WHISPER_LANG=%s ignored — %s is English-only. Use a multilingual model (e.g. ggml-small.bin).\n", lang, filepath.Base(modelPath))
+	if lang := whisperLang(); lang != "en" && strings.HasSuffix(modelPath, ".en.bin") {
+		fmt.Printf("⚠️   language %q ignored — %s is English-only. Use a multilingual model (e.g. ggml-small.bin).\n", lang, filepath.Base(modelPath))
 	}
 
 	folder := filepath.Dir(ev.Path)
@@ -497,7 +526,28 @@ func whisperModelPath() string {
 		return p
 	}
 	home, _ := os.UserHomeDir()
-	return filepath.Join(home, ".local/share/whisper/models/ggml-small.en.bin")
+	dir := filepath.Join(home, ".local/share/whisper/models")
+	// Any language other than English needs a multilingual model; prefer
+	// ggml-small.bin when it is installed.
+	if whisperLang() != "en" {
+		multi := filepath.Join(dir, "ggml-small.bin")
+		if _, err := os.Stat(multi); err == nil {
+			return multi
+		}
+	}
+	return filepath.Join(dir, "ggml-small.en.bin")
+}
+
+// whisperLang resolves the transcription language: WHISPER_LANG env var,
+// else the menu choice (Automatic / Português / English), else "auto".
+func whisperLang() string {
+	if v := os.Getenv("WHISPER_LANG"); v != "" {
+		return v
+	}
+	if v := prefString(prefWhisperLang); v != "" {
+		return v
+	}
+	return "auto"
 }
 
 // whisperVADModelPath resolves an optional Silero VAD model. whisper-cli's
@@ -542,10 +592,7 @@ func transcribeWAV(wavPath string) ([]segment, error) {
 	// Explicit -l en avoids silence-triggered language hallucinations;
 	// override via WHISPER_LANG for non-English meetings (requires a
 	// multilingual model, not an .en.bin variant).
-	lang := os.Getenv("WHISPER_LANG")
-	if lang == "" {
-		lang = "en"
-	}
+	lang := whisperLang()
 	args := []string{
 		"-m", model,
 		"-f", wavPath,
@@ -886,4 +933,90 @@ func sanitizeName(s string) string {
 		"\"", "'",
 	)
 	return strings.TrimSpace(repl.Replace(s))
+}
+
+// ── meeting.json ─────────────────────────────────────────────────────────────
+
+type meetingJSONSpeakerTurn struct {
+	OffsetSec float64  `json:"offset_sec"`
+	Speakers  []string `json:"speakers"` // empty = silence
+}
+
+type meetingJSON struct {
+	Version          int                      `json:"version"`
+	App              string                   `json:"app"`
+	Title            string                   `json:"title,omitempty"`
+	DetectedAt       time.Time                `json:"detected_at"`
+	RecordingStarted time.Time                `json:"recording_started"`
+	RecordingEnded   time.Time                `json:"recording_ended"`
+	DurationSec      int                      `json:"duration_sec"`
+	Files            map[string]string        `json:"files"` // stream → file name in this folder
+	Participants     []string                 `json:"participants"`
+	SpeakerTimeline  []meetingJSONSpeakerTurn `json:"speaker_timeline"`
+}
+
+// writeMeetingJSON writes meeting.json next to the WAVs. It is written to a
+// temporary name and renamed into place, so a folder watcher never sees a
+// half-written file; its presence means the recording is complete.
+func writeMeetingJSON(ev *sh.Event, m meetingState, tl []speakerEntry, recStart, recEnd time.Time) error {
+	if ev == nil || ev.Path == "" {
+		return fmt.Errorf("no recording path")
+	}
+	folder := filepath.Dir(ev.Path)
+
+	files := map[string]string{}
+	for label, p := range map[string]string{"mixed": ev.Path, "others": ev.OthersPath, "self": ev.SelfPath} {
+		if p != "" && filepath.Dir(p) == folder {
+			files[label] = filepath.Base(p)
+		}
+	}
+
+	participants := make([]string, 0, len(m.participantsSeen))
+	for name := range m.participantsSeen {
+		participants = append(participants, name)
+	}
+	sort.Strings(participants)
+
+	var turns []meetingJSONSpeakerTurn
+	last := "\x00"
+	for _, e := range tl {
+		key := strings.Join(e.speakers, "\x1f")
+		if key == last {
+			continue
+		}
+		last = key
+		sp := e.speakers
+		if sp == nil {
+			sp = []string{}
+		}
+		turns = append(turns, meetingJSONSpeakerTurn{
+			OffsetSec: e.at.Sub(recStart).Round(100 * time.Millisecond).Seconds(),
+			Speakers:  sp,
+		})
+	}
+	if turns == nil {
+		turns = []meetingJSONSpeakerTurn{}
+	}
+
+	doc := meetingJSON{
+		Version:          1,
+		App:              m.app,
+		Title:            m.title,
+		DetectedAt:       m.started,
+		RecordingStarted: recStart,
+		RecordingEnded:   recEnd,
+		DurationSec:      int(recEnd.Sub(recStart).Seconds()),
+		Files:            files,
+		Participants:     participants,
+		SpeakerTimeline:  turns,
+	}
+	data, err := json.MarshalIndent(doc, "", "  ")
+	if err != nil {
+		return err
+	}
+	tmp := filepath.Join(folder, ".meeting.json.tmp")
+	if err := os.WriteFile(tmp, append(data, '\n'), 0o644); err != nil {
+		return err
+	}
+	return os.Rename(tmp, filepath.Join(folder, "meeting.json"))
 }

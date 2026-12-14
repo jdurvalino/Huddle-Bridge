@@ -1,0 +1,43 @@
+name: Build macOS App
+
+# Compiles the Rust core and the Go menu-bar app and packages an ad-hoc
+# signed DMG on every push and pull request, so breakage shows up before a
+# release tag. The DMG is kept as a workflow artifact for testing.
+
+on:
+  push:
+    branches: ["**"]
+    tags-ignore: ["v*"]
+  pull_request:
+
+jobs:
+  build:
+    runs-on: macos-14
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-apple-darwin
+
+      - uses: Swatinem/rust-cache@v2
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          cache: true
+
+      - name: Rust tests
+        run: cargo test -p side-huddle --lib
+
+      - name: Build and package (ad-hoc)
+        run: bash packaging/macos/package.sh arm64 "0.0.0"
+
+      - name: Go vet
+        run: go vet ./cmd/side-huddle/
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: dmg
+          path: dist/*.dmg
+          retention-days: 7
