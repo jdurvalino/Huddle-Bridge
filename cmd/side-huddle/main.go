@@ -59,7 +59,7 @@ func runListener() {
 	// When runListener returns, tell NSApp to exit so the process terminates.
 	defer cocoaTerminate()
 
-	fmt.Printf("SideHuddle %s — waiting for Teams / Zoom / Google Meet…\n\n", sh.Version())
+	fmt.Printf("Huddle Bridge %s — waiting for Teams / Zoom / Google Meet…\n\n", sh.Version())
 
 	// Surface permission dialogs at launch so the user can grant access before
 	// the first meeting is detected.

@@ -100,13 +100,13 @@ API_AVAILABLE(macos(13.0))
         }
         self.headerItem.title = [NSString stringWithFormat:@"● Recording: %@", desc];
     } else if (micGranted && screenGranted) {
-        self.headerItem.title = @"SideHuddle — ready";
+        self.headerItem.title = @"Huddle Bridge — ready";
     } else {
         NSMutableArray *missing = [NSMutableArray array];
         if (!micGranted)    [missing addObject:@"mic"];
         if (!screenGranted) [missing addObject:@"screen recording"];
         self.headerItem.title = [NSString stringWithFormat:
-            @"SideHuddle — needs %@", [missing componentsJoinedByString:@" + "]];
+            @"Huddle Bridge — needs %@", [missing componentsJoinedByString:@" + "]];
     }
 
     SMAppService *svc = [SMAppService mainAppService];
@@ -178,7 +178,7 @@ API_AVAILABLE(macos(13.0))
         img.template = NO; // preserve the red tint
     } else {
         img = [NSImage imageWithSystemSymbolName:@"waveform.circle"
-                        accessibilityDescription:@"SideHuddle"];
+                        accessibilityDescription:@"Huddle Bridge"];
         img.template = YES; // tint with menu bar
     }
     gStatusItem.button.image = img;
@@ -331,14 +331,14 @@ void sh_cocoa_activate(void) {
         statusItemWithLength:NSSquareStatusItemLength];
 
     NSImage *img = [NSImage imageWithSystemSymbolName:@"waveform.circle"
-                              accessibilityDescription:@"SideHuddle"];
+                              accessibilityDescription:@"Huddle Bridge"];
     img.template = YES;
     gStatusItem.button.image = img;
-    gStatusItem.button.toolTip = @"SideHuddle — click for menu";
+    gStatusItem.button.toolTip = @"Huddle Bridge — click for menu";
 
     NSMenu *menu = [[NSMenu alloc] init];
 
-    NSMenuItem *header = [menu addItemWithTitle:@"SideHuddle"
+    NSMenuItem *header = [menu addItemWithTitle:@"Huddle Bridge"
                                          action:nil
                                   keyEquivalent:@""];
     header.enabled = NO;
@@ -467,7 +467,7 @@ void sh_cocoa_activate(void) {
         [c refresh];
     }
 
-    [menu addItemWithTitle:@"Quit SideHuddle"
+    [menu addItemWithTitle:@"Quit Huddle Bridge"
                     action:@selector(terminate:)
              keyEquivalent:@"q"];
     gStatusItem.menu = menu;

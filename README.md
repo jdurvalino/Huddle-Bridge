@@ -1,3 +1,20 @@
+# Huddle Bridge
+
+Fork of [side-huddle](https://github.com/kenotron-ms/side-huddle) by Ken Chau (MIT). It adds:
+
+- A recording popup sized to its card (clicks around it reach the app below), draggable, with its position remembered
+- A working **Stop Recording** menu item
+- Menu options: **Record Meetings Automatically**, **Transcribe Locally (Whisper)** (off by default) and **Transcription Language** (Automatic, Português, English)
+- A `meeting.json` written last in each meeting folder (app, title, times, files, participants, speaker timeline) as a "recording complete" marker
+- Buffered WAV writing, and the menu no longer stays stuck in "recording" when nothing was captured
+- Ad-hoc signed DMG builds when no Developer ID certificate is configured
+
+Recordings still go to `~/Documents/SideHuddle`.
+
+The macOS app is ad-hoc signed and not notarized. On first launch macOS blocks it: open **System Settings › Privacy & Security** and choose **Open Anyway**. Microphone and Screen Recording permissions may be requested again after each update.
+
+---
+
 # side-huddle
 
 Detect Teams, Zoom, and Google Meet meetings on your local machine and capture the audio as a WAV file. No cloud, no API keys, no bot joining the call — side-huddle runs invisibly using native OS audio APIs.

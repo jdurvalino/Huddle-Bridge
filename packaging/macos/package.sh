@@ -19,13 +19,13 @@
 #   with "-" and not notarized. Gatekeeper blocks the first launch until the
 #   user allows it in System Settings › Privacy & Security.
 #
-# Optional: APP_NAME (default SideHuddle), BUNDLE_ID.
+# Optional: APP_NAME (default HuddleBridge), BUNDLE_ID.
 
 set -euo pipefail
 
 # ── Identity ──────────────────────────────────────────────────────────────────
-APP_NAME="${APP_NAME:-SideHuddle}"
-BUNDLE_ID="${BUNDLE_ID:-com.jdurvalino.side-huddle}"
+APP_NAME="${APP_NAME:-HuddleBridge}"
+BUNDLE_ID="${BUNDLE_ID:-com.jdurvalino.huddle-bridge}"
 APPLE_DEVELOPER_ID="${APPLE_DEVELOPER_ID:-}"
 APPLE_TEAM_ID="${APPLE_TEAM_ID:-}"
 APPLE_ID="${APPLE_ID:-}"
@@ -92,6 +92,7 @@ cp "$INFO_PLIST_TPL"  "$APP_DIR/Contents/Info.plist"
 cp "$ICNS"            "$APP_DIR/Contents/Resources/SideHuddle.icns"
 plutil -replace CFBundleExecutable          -string "$APP_NAME"  "$APP_DIR/Contents/Info.plist"
 plutil -replace CFBundleName                -string "$APP_NAME"  "$APP_DIR/Contents/Info.plist"
+plutil -replace CFBundleIconFile            -string "SideHuddle" "$APP_DIR/Contents/Info.plist"
 plutil -replace CFBundleIdentifier          -string "$BUNDLE_ID" "$APP_DIR/Contents/Info.plist"
 plutil -replace CFBundleShortVersionString  -string "$VERSION"   "$APP_DIR/Contents/Info.plist"
 plutil -replace CFBundleVersion             -string "$VERSION"   "$APP_DIR/Contents/Info.plist"
