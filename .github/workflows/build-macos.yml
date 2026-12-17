@@ -13,7 +13,9 @@ on:
 
 jobs:
   build:
-    runs-on: macos-latest
+    # Intel runner: GitHub's Apple Silicon runners were out of capacity and
+    # cancelled the job; package.sh cross-builds the arm64 app.
+    runs-on: macos-15-intel
     steps:
       - uses: actions/checkout@v4
 
@@ -35,6 +37,10 @@ jobs:
         run: bash packaging/macos/package.sh arm64 "0.0.0"
 
       - name: Go vet
+        env:
+          CGO_ENABLED: "1"
+          GOARCH: arm64
+          CC: clang -arch arm64
         run: go vet ./cmd/side-huddle/
 
       - uses: actions/upload-artifact@v4

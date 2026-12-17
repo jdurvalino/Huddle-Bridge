@@ -81,12 +81,19 @@ echo ""
 echo "==> Building SideHuddle $VERSION..."
 cd "$REPO_ROOT"
 
-cargo build --release -p side-huddle
-cp target/release/libside_huddle.a "$GO_LIB_DIR/libside_huddle.a"
+# Build for $ARCH explicitly, so an Intel Mac (or an Intel CI runner) can
+# also produce the Apple Silicon app.
+case "$ARCH" in
+    arm64) RUST_TARGET="aarch64-apple-darwin" ;;
+    *)     echo "unsupported ARCH: $ARCH (only arm64)" >&2; exit 1 ;;
+esac
+cargo build --release -p side-huddle --target "$RUST_TARGET"
+cp "target/$RUST_TARGET/release/libside_huddle.a" "$GO_LIB_DIR/libside_huddle.a"
 
 rm -rf "$APP_DIR"
 mkdir -p "$APP_DIR/Contents/MacOS" "$APP_DIR/Contents/Resources"
-go build -a -o "$APP_DIR/Contents/MacOS/$APP_NAME" ./cmd/side-huddle
+CGO_ENABLED=1 GOOS=darwin GOARCH="$ARCH" CC="clang -arch $ARCH" \
+    go build -a -o "$APP_DIR/Contents/MacOS/$APP_NAME" ./cmd/side-huddle
 
 cp "$INFO_PLIST_TPL"  "$APP_DIR/Contents/Info.plist"
 cp "$ICNS"            "$APP_DIR/Contents/Resources/SideHuddle.icns"
