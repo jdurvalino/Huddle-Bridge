@@ -20,7 +20,19 @@ void sh_cocoa_notify_with_folder(const char *title, const char *body,
 */
 import "C"
 
-import "unsafe"
+import (
+	"unsafe"
+
+	sh "github.com/kenotron-ms/side-huddle/bindings/go"
+)
+
+// goSpeakerDetectionChanged is called by the ObjC "Detect Speakers" menu item
+// after it saves the new preference. Applies from the next meeting.
+//
+//export goSpeakerDetectionChanged
+func goSpeakerDetectionChanged(on C.int) {
+	sh.SetSpeakerDetection(on != 0)
+}
 
 // gStopRecordingCh is closed/sent by the ObjC "Stop Recording" menu item.
 // The main select loop drains it and calls listener.StopRecording().

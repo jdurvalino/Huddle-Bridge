@@ -12,3 +12,5 @@ func cocoaTerminate()                   {}
 func cocoaNotify(_, _ string)           {}
 func cocoaSetRecording(_ bool, _, _ string) {}
 func cocoaFindMeetingTitle(_ string) string  { return "" }
+func prefBool(_ string) bool                 { return false }
+func prefString(_ string) string             { return "" }

@@ -14,6 +14,8 @@
 #import <ScreenCaptureKit/ScreenCaptureKit.h>
 #import <UserNotifications/UserNotifications.h>
 #import <ServiceManagement/ServiceManagement.h>
+#import <ApplicationServices/ApplicationServices.h>
+#include <string.h>
 #include "_cgo_export.h"  // goRecordChoiceCallback
 
 // Forward declarations — the menu controller methods read gStatusItem, which
@@ -30,6 +32,12 @@ static NSString * const kActRecord       = @"RECORD";
 static NSString * const kActSkip         = @"SKIP";
 static NSString * const kActOpenFolder   = @"OPEN_FOLDER";
 
+// User preferences (NSUserDefaults keys), read from Go via sh_pref_*.
+static NSString * const kPrefAutoRecord  = @"SHAutoRecord";        // BOOL, default NO
+static NSString * const kPrefTranscribe  = @"SHTranscribeLocally"; // BOOL, default NO
+static NSString * const kPrefWhisperLang = @"SHWhisperLanguage";   // "auto" | "pt" | "en"
+static NSString * const kPrefDetectSpeakers = @"SHDetectSpeakers";  // BOOL, default NO (needs Accessibility)
+
 // ── Menu controller ──────────────────────────────────────────────────────────
 
 API_AVAILABLE(macos(13.0))
@@ -39,6 +47,10 @@ API_AVAILABLE(macos(13.0))
 @property (nonatomic, weak) NSMenuItem *screenItem;
 @property (nonatomic, weak) NSMenuItem *loginItem;
 @property (nonatomic, weak) NSMenuItem *stopItem;   // hidden except while recording
+@property (nonatomic, weak) NSMenuItem *autoRecordItem;
+@property (nonatomic, weak) NSMenuItem *transcribeItem;
+@property (nonatomic, weak) NSMenuItem *speakersItem;
+@property (nonatomic, strong) NSArray<NSMenuItem *> *langItems;
 @property (nonatomic)       BOOL       isRecording;
 @property (nonatomic, copy) NSString  *currentApp;
 @property (nonatomic, copy) NSString  *currentTitle;
@@ -46,6 +58,10 @@ API_AVAILABLE(macos(13.0))
 - (void)refreshStatusItem;
 - (void)setRecording:(BOOL)rec app:(NSString *)app title:(NSString *)title;
 - (void)toggleLoginItem:(id)sender;
+- (void)toggleAutoRecord:(id)sender;
+- (void)toggleTranscribe:(id)sender;
+- (void)toggleDetectSpeakers:(id)sender;
+- (void)pickLanguage:(id)sender;
 - (void)openMicSettings:(id)sender;
 - (void)openScreenRecordingSettings:(id)sender;
 - (void)openDocumentsFolder:(id)sender;
@@ -88,19 +104,68 @@ API_AVAILABLE(macos(13.0))
         }
         self.headerItem.title = [NSString stringWithFormat:@"● Recording: %@", desc];
     } else if (micGranted && screenGranted) {
-        self.headerItem.title = @"SideHuddle — ready";
+        self.headerItem.title = @"Huddle Bridge — ready";
     } else {
         NSMutableArray *missing = [NSMutableArray array];
         if (!micGranted)    [missing addObject:@"mic"];
         if (!screenGranted) [missing addObject:@"screen recording"];
         self.headerItem.title = [NSString stringWithFormat:
-            @"SideHuddle — needs %@", [missing componentsJoinedByString:@" + "]];
+            @"Huddle Bridge — needs %@", [missing componentsJoinedByString:@" + "]];
     }
 
     SMAppService *svc = [SMAppService mainAppService];
     self.loginItem.state = (svc.status == SMAppServiceStatusEnabled)
         ? NSControlStateValueOn
         : NSControlStateValueOff;
+
+    NSUserDefaults *d = [NSUserDefaults standardUserDefaults];
+    self.autoRecordItem.state = [d boolForKey:kPrefAutoRecord]
+        ? NSControlStateValueOn : NSControlStateValueOff;
+    self.transcribeItem.state = [d boolForKey:kPrefTranscribe]
+        ? NSControlStateValueOn : NSControlStateValueOff;
+    self.speakersItem.state = [d boolForKey:kPrefDetectSpeakers]
+        ? NSControlStateValueOn : NSControlStateValueOff;
+    NSString *lang = [d stringForKey:kPrefWhisperLang] ?: @"auto";
+    for (NSMenuItem *it in self.langItems) {
+        it.state = [it.representedObject isEqualToString:lang]
+            ? NSControlStateValueOn : NSControlStateValueOff;
+        it.enabled = [d boolForKey:kPrefTranscribe];
+    }
+}
+
+- (void)toggleAutoRecord:(id)sender {
+    NSUserDefaults *d = [NSUserDefaults standardUserDefaults];
+    [d setBool:![d boolForKey:kPrefAutoRecord] forKey:kPrefAutoRecord];
+    [self refresh];
+}
+
+- (void)toggleTranscribe:(id)sender {
+    NSUserDefaults *d = [NSUserDefaults standardUserDefaults];
+    [d setBool:![d boolForKey:kPrefTranscribe] forKey:kPrefTranscribe];
+    [self refresh];
+}
+
+// Speaker detection reads Teams participant tiles through the Accessibility
+// API. It is off by default so macOS only asks for that permission when the
+// user turns it on here.
+- (void)toggleDetectSpeakers:(id)sender {
+    NSUserDefaults *d = [NSUserDefaults standardUserDefaults];
+    BOOL on = ![d boolForKey:kPrefDetectSpeakers];
+    [d setBool:on forKey:kPrefDetectSpeakers];
+    goSpeakerDetectionChanged(on ? 1 : 0);
+    if (on && !AXIsProcessTrusted()) {
+        NSDictionary *opts = @{ (__bridge NSString *)kAXTrustedCheckOptionPrompt: @YES };
+        AXIsProcessTrustedWithOptions((__bridge CFDictionaryRef)opts);
+    }
+    [self refresh];
+}
+
+- (void)pickLanguage:(id)sender {
+    NSString *code = [(NSMenuItem *)sender representedObject];
+    if (code.length) {
+        [[NSUserDefaults standardUserDefaults] setObject:code forKey:kPrefWhisperLang];
+    }
+    [self refresh];
 }
 
 - (void)setRecording:(BOOL)rec app:(NSString *)app title:(NSString *)title {
@@ -134,7 +199,7 @@ API_AVAILABLE(macos(13.0))
         img.template = NO; // preserve the red tint
     } else {
         img = [NSImage imageWithSystemSymbolName:@"waveform.circle"
-                        accessibilityDescription:@"SideHuddle"];
+                        accessibilityDescription:@"Huddle Bridge"];
         img.template = YES; // tint with menu bar
     }
     gStatusItem.button.image = img;
@@ -287,14 +352,14 @@ void sh_cocoa_activate(void) {
         statusItemWithLength:NSSquareStatusItemLength];
 
     NSImage *img = [NSImage imageWithSystemSymbolName:@"waveform.circle"
-                              accessibilityDescription:@"SideHuddle"];
+                              accessibilityDescription:@"Huddle Bridge"];
     img.template = YES;
     gStatusItem.button.image = img;
-    gStatusItem.button.toolTip = @"SideHuddle — click for menu";
+    gStatusItem.button.toolTip = @"Huddle Bridge — click for menu";
 
     NSMenu *menu = [[NSMenu alloc] init];
 
-    NSMenuItem *header = [menu addItemWithTitle:@"SideHuddle"
+    NSMenuItem *header = [menu addItemWithTitle:@"Huddle Bridge"
                                          action:nil
                                   keyEquivalent:@""];
     header.enabled = NO;
@@ -363,6 +428,42 @@ void sh_cocoa_activate(void) {
 
         [menu addItem:[NSMenuItem separatorItem]];
 
+        NSMenuItem *autoItem = [menu addItemWithTitle:@"Record Meetings Automatically"
+                                               action:@selector(toggleAutoRecord:)
+                                        keyEquivalent:@""];
+        autoItem.target = c;
+
+        NSMenuItem *trItem = [menu addItemWithTitle:@"Transcribe Locally (Whisper)"
+                                             action:@selector(toggleTranscribe:)
+                                      keyEquivalent:@""];
+        trItem.target = c;
+
+        NSMenuItem *spkItem = [menu addItemWithTitle:@"Detect Speakers (needs Accessibility)"
+                                              action:@selector(toggleDetectSpeakers:)
+                                       keyEquivalent:@""];
+        spkItem.target = c;
+
+        NSMenuItem *langRoot = [menu addItemWithTitle:@"Transcription Language"
+                                               action:nil
+                                        keyEquivalent:@""];
+        NSMenu *langMenu = [[NSMenu alloc] init];
+        NSMutableArray *langs = [NSMutableArray array];
+        NSArray *choices = @[@[@"Automatic", @"auto"],
+                             @[@"Português", @"pt"],
+                             @[@"English",   @"en"]];
+        for (NSArray *ch in choices) {
+            NSMenuItem *li = [langMenu addItemWithTitle:ch[0]
+                                                 action:@selector(pickLanguage:)
+                                          keyEquivalent:@""];
+            li.representedObject = ch[1];
+            li.target = c;
+            [langs addObject:li];
+        }
+        langMenu.autoenablesItems = NO;
+        langRoot.submenu = langMenu;
+
+        [menu addItem:[NSMenuItem separatorItem]];
+
         NSMenuItem *loginItem = [menu addItemWithTitle:@"Launch at Login"
                                                 action:@selector(toggleLoginItem:)
                                          keyEquivalent:@""];
@@ -384,18 +485,37 @@ void sh_cocoa_activate(void) {
         c.screenItem = scrItem;
         c.loginItem  = loginItem;
         c.stopItem   = stopItem;
+        c.autoRecordItem = autoItem;
+        c.transcribeItem = trItem;
+        c.speakersItem   = spkItem;
+        c.langItems  = langs;
         menu.delegate = c;
         gController = c;
         [c refresh];
     }
 
-    [menu addItemWithTitle:@"Quit SideHuddle"
+    [menu addItemWithTitle:@"Quit Huddle Bridge"
                     action:@selector(terminate:)
              keyEquivalent:@"q"];
     gStatusItem.menu = menu;
 }
 
 void sh_cocoa_run(void)       { [NSApp run]; }
+
+// Preference accessors for Go. NSUserDefaults is thread-safe.
+int sh_pref_bool(const char *key) {
+    if (!key) return 0;
+    return [[NSUserDefaults standardUserDefaults]
+               boolForKey:[NSString stringWithUTF8String:key]] ? 1 : 0;
+}
+
+// Returns a malloc'd UTF-8 copy (caller frees) or NULL when unset.
+char *sh_pref_string(const char *key) {
+    if (!key) return NULL;
+    NSString *v = [[NSUserDefaults standardUserDefaults]
+                      stringForKey:[NSString stringWithUTF8String:key]];
+    return v.length ? strdup(v.UTF8String) : NULL;
+}
 
 void sh_cocoa_terminate(void) {
     dispatch_async(dispatch_get_main_queue(), ^{ [NSApp terminate:nil]; });

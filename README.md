@@ -1,18 +1,80 @@
-# side-huddle
+# Huddle Bridge
 
-Detect Teams, Zoom, and Google Meet meetings on your local machine and capture the audio as a WAV file. No cloud, no API keys, no bot joining the call — side-huddle runs invisibly using native OS audio APIs.
+Based on side-huddle by Ken Chau (MIT license, kept in `LICENSE`). Huddle Bridge is the macOS menu-bar recorder that feeds a meeting pipeline: it detects Teams, Zoom and Google Meet meetings, records the audio locally and leaves each meeting in its own folder, with a `meeting.json` that tells a folder watcher the recording is complete.
+
+## What changed from side-huddle (phase 1)
+
+### Recording popup
+- The popup window is sized to its card, so clicks around it reach the app below instead of being blocked.
+- It can be dragged, and its position is remembered between meetings.
+
+### Menu bar
+- **Stop Recording** now stops the recording in progress.
+- **Record Meetings Automatically** starts recording as soon as a meeting is detected, with no popup click (off by default).
+- **Transcribe Locally (Whisper)** turns local transcription after each meeting on or off (off by default).
+- **Detect Speakers (needs Accessibility)** turns on the speaker detector, which names who is talking (off by default). macOS asks for the Accessibility permission only when you turn it on. A change applies from the next meeting.
+- **Transcription Language**: Automatic, Português or English. Any choice other than English uses the multilingual model `ggml-small.bin` when it is installed.
+- The menu no longer stays stuck in "recording" when nothing was captured.
+
+### Output for a meeting pipeline
+Recordings still go to `~/Documents/SideHuddle`, one folder per meeting. `meeting.json` is written last, to a temporary name and then renamed, so a watcher never sees a half-written file. Its fields:
+
+| Field | Content |
+|---|---|
+| `version` | Format version (1) |
+| `app`, `title` | Meeting app and window title |
+| `detected_at`, `recording_started`, `recording_ended`, `duration_sec` | Times of the meeting and the recording |
+| `files` | WAV file names by stream: `mixed`, `others`, `self` |
+| `participants` | Names seen speaking (only with **Detect Speakers** on) |
+| `speaker_timeline` | `offset_sec` from the start of the recording and the `speakers` at that moment; empty list means silence (only with **Detect Speakers** on) |
+
+### Core and packaging
+- WAV files are written through a buffer, and an empty recording now ends cleanly.
+- The library can turn speaker detection off (`set_speaker_detection` in Rust, `side_huddle_set_speaker_detection` in C, `SetSpeakerDetection` in Go). It stays on by default for library users; the app turns it off unless **Detect Speakers** is on.
+- The app is named Huddle Bridge, with bundle id `com.jdurvalino.huddle-bridge`.
+- Without an Apple Developer ID certificate, `packaging/macos/package.sh` signs the app ad-hoc. The signing identity comes from environment variables.
+- `package.sh` builds the Apple Silicon (arm64) app on an Intel Mac too.
+- GitHub Actions (`build-macos.yml`) builds and packages an ad-hoc DMG on every push, on an Intel runner, and keeps it as the `dmg` artifact for 7 days. It can also be started by hand with **Run workflow**.
+
+## Install
+
+1. Download the DMG (for now, the `dmg` artifact of the latest successful **Build macOS App** run in the Actions tab).
+2. Open it and drag **Huddle Bridge** to Applications. Requires macOS 14.2 or later on Apple Silicon.
+3. The app is ad-hoc signed and not notarized, so macOS blocks the first launch. Open **System Settings › Privacy & Security** and choose **Open Anyway**.
+
+## Permissions
+
+| Permission | Needed? | Used for |
+|---|---|---|
+| Microphone | Yes | Recording your voice (`self` stream) |
+| Screen & System Audio Recording | Yes | Capturing the meeting audio (`others` stream) and reading meeting window titles |
+| Accessibility | No | Only the speaker detector, which reads the names on Teams participant tiles. It is off by default and asked for only when you turn on **Detect Speakers**. Without it, detection, recording and transcription still work, but `participants` and `speaker_timeline` stay empty |
+
+Microphone and Screen Recording may be asked again after each update, because ad-hoc signed builds change identity.
+
+## Build locally
+
+```bash
+bash packaging/macos/package.sh arm64 0.0.0
+```
+
+The DMG is written to `dist/`.
+
+---
+
+# Library
+
+The meeting detection and recording core (the side-huddle library) detects Teams, Zoom, and Google Meet meetings on your local machine and captures the audio as a WAV file. No cloud, no API keys, no bot joining the call: it runs invisibly using native OS audio APIs.
 
 **Supported platforms:** macOS (full) · Windows (stub) · Linux (stub)
 
 ---
 
-## SideHuddle App
+## Huddle Bridge app
 
-**macOS menu-bar app** that automatically detects meetings, records 3-stream audio (mixed, others, self), and transcribes locally with Whisper. No cloud. No API key.
+**macOS menu-bar app** that automatically detects meetings, records 3-stream audio (mixed, others, self), and can transcribe locally with Whisper. No cloud. No API key.
 
-→ **[Download SideHuddle.dmg](https://github.com/kenotron-ms/side-huddle/releases/latest)** (macOS 14.2+, Apple Silicon)
-
-Open the DMG, drag to Applications, and launch. SideHuddle runs in the menu bar — it will prompt for microphone and screen recording permissions the first time it detects a meeting.
+See [Install](#install) at the top of this page for Homebrew and the DMG.
 
 ---
 

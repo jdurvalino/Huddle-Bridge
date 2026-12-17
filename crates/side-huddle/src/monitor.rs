@@ -141,24 +141,28 @@
                 move |title| fire_updated(Arc::clone(&inner3), app3.clone(), title),
             ));
 
-            g.speaker_watcher = Some(SpeakerWatcher::start(
-                app4.clone(),
-                pid,
-                move |speakers| {
-                    let g2 = inner4.lock().unwrap();
-                    if !g2.in_meeting { return; }
-                    let handlers = g2.handlers.clone();
-                    drop(g2);
-                    let det = Detection {
-                        kind:     DetectionKind::SpeakerChanged,
-                        app:      app4.clone(),
-                        title:    None,
-                        pid:      0,
-                        speakers,
-                    };
-                    for h in &handlers { h(det.clone()); }
-                },
-            ));
+            // Speaker detection uses the Accessibility API; skip it when the
+            // host app turned it off, so macOS never asks for that permission.
+            if crate::SPEAKER_DETECTION.load(std::sync::atomic::Ordering::Relaxed) {
+                g.speaker_watcher = Some(SpeakerWatcher::start(
+                    app4.clone(),
+                    pid,
+                    move |speakers| {
+                        let g2 = inner4.lock().unwrap();
+                        if !g2.in_meeting { return; }
+                        let handlers = g2.handlers.clone();
+                        drop(g2);
+                        let det = Detection {
+                            kind:     DetectionKind::SpeakerChanged,
+                            app:      app4.clone(),
+                            title:    None,
+                            pid:      0,
+                            speakers,
+                        };
+                        for h in &handlers { h(det.clone()); }
+                    },
+                ));
+            }
         }
 
         let handlers = g.handlers.clone();

@@ -12,7 +12,7 @@ The `side-huddle` crate is the native Rust library. All other language bindings 
 
 ```toml
 [dependencies]
-side-huddle = { git = "https://github.com/kenotron-ms/side-huddle" }
+side-huddle = { git = "https://github.com/jdurvalino/Huddle-Bridge" }
 ```
 
 ## Basic example — opt-in recording

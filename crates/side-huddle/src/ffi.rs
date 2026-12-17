@@ -321,6 +321,14 @@
             }
         }
 
+        /// Turn live speaker detection on (non-zero) or off (0).  On by default.
+        /// Speaker detection uses the Accessibility API; turning it off means
+        /// macOS never asks for that permission.  Applies from the next meeting.
+        #[no_mangle]
+        pub extern "C" fn side_huddle_set_speaker_detection(enabled: c_int) {
+            crate::set_speaker_detection(enabled != 0);
+        }
+
         /// Start monitoring.  Returns 0 on success, non-zero on failure.
         ///
         /// # Safety

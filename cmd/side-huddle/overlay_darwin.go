@@ -17,6 +17,7 @@ import "C"
 import (
 	"encoding/json"
 	"fmt"
+	"sync/atomic"
 	"time"
 	"unsafe"
 )
@@ -38,7 +39,12 @@ type overlayButton struct {
 
 func shOverlayWarmup() { C.overlay_warmup() }
 
+// gOverlayGen counts overlay states, so a delayed auto-hide never hides a
+// newer state (e.g. a meeting detected right after a save).
+var gOverlayGen atomic.Uint64
+
 func shOverlayShow(s overlayState) {
+	gOverlayGen.Add(1)
 	data, _ := json.Marshal(s)
 	cs := C.CString(string(data))
 	defer C.free(unsafe.Pointer(cs))
@@ -134,6 +140,23 @@ func overlayRecordingSaved(durationSec int) {
 			{Label: "Transcribe", Action: "transcribe", Primary: true},
 			{Label: "Save for Later", Action: "later"},
 		},
+	})
+}
+
+// overlayRecordingSavedNoTranscribe confirms the save without asking about
+// transcription (local transcription is off) and hides itself.
+func overlayRecordingSavedNoTranscribe(durationSec int) {
+	mins, secs := durationSec/60, durationSec%60
+	shOverlayShow(overlayState{
+		Title: "Recording saved",
+		Sub:   fmt.Sprintf("%dm %ds", mins, secs),
+		Dot:   "yellow",
+	})
+	gen := gOverlayGen.Load()
+	time.AfterFunc(5*time.Second, func() {
+		if gOverlayGen.Load() == gen {
+			shOverlayHide()
+		}
 	})
 }
 

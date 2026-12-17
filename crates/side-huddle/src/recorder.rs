@@ -277,7 +277,13 @@
                 let others_pcm = tap_done.recv().unwrap_or_default();
                 let self_pcm   = mic_done.recv().unwrap_or_default();
 
-                if others_pcm.is_empty() && self_pcm.is_empty() { return; }
+                if others_pcm.is_empty() && self_pcm.is_empty() {
+                    // Nothing was captured. Still close out the recording so
+                    // listeners (e.g. the menu bar) leave the "recording" state.
+                    emit(&inner, &Event::RecordingEnded { app: app.clone() });
+                    emit(&inner, &Event::Error { message: "recording captured no audio".into() });
+                    return;
+                }
 
                 let mixed_pcm = mix_pcm(&others_pcm, &self_pcm);
 
@@ -593,7 +599,8 @@
     }
 
     fn write_wav(path: &Path, pcm: &[i16], sample_rate: u32) -> std::io::Result<()> {
-        let mut f     = std::fs::File::create(path)?;
+        // Buffered: one syscall per 64 KiB instead of one per sample.
+        let mut f     = std::io::BufWriter::with_capacity(64 * 1024, std::fs::File::create(path)?);
         let data_len  = (pcm.len() * 2) as u32;
         let byte_rate = sample_rate * 2;
 
@@ -611,5 +618,6 @@
         f.write_all(b"data")?;
         f.write_all(&data_len.to_le_bytes())?;
         for &s in pcm { f.write_all(&s.to_le_bytes())?; }
+        f.flush()?;
         Ok(())
     }

@@ -130,6 +130,11 @@
     /** Set the WAV output directory (default: cwd).  Call before side_huddle_start(). */
     void side_huddle_set_output_dir(SideHuddleHandle handle, const char* dir);
 
+    /** Turn live speaker detection on (non-zero) or off (0).  On by default.
+     *  It uses the Accessibility API; when off, macOS never asks for that
+     *  permission.  Applies from the next meeting. */
+    void side_huddle_set_speaker_detection(int enabled);
+
     /** Start monitoring.  Returns 0 on success, -1 on failure. */
     int  side_huddle_start(SideHuddleHandle handle);
 

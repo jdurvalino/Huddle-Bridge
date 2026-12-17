@@ -29,14 +29,15 @@ NODE_DIR    := crates/side-huddle-node
 DYLIB_DIR   := target/release
 GO_LIB_DIR  := bindings/go/lib/darwin_arm64
 
-APP_DIR     := dist/SideHuddle.app
-INSTALL_DIR := /Applications/SideHuddle.app
+APP_DIR     := dist/HuddleBridge.app
+INSTALL_DIR := /Applications/HuddleBridge.app
 INFO_PLIST  := tools/bundle/Info.plist
 ENTITLEMENTS:= tools/bundle/side-huddle.entitlements
 
 # Ad-hoc signing identity for local dev bundles.
 # package.sh uses the hardcoded Developer ID Application for real releases.
 SIGN_ID     ?= -
+BUNDLE_ID   ?= com.jdurvalino.huddle-bridge
 
 # Version: prefer the latest git tag, else Cargo workspace version.
 APP_VERSION ?= $(shell git describe --tags --abbrev=0 2>/dev/null \
@@ -85,10 +86,10 @@ run-demo-python:
 bundle: go-lib tools/bundle/SideHuddle.icns
 	rm -rf $(APP_DIR)
 	mkdir -p $(APP_DIR)/Contents/MacOS $(APP_DIR)/Contents/Resources
-	go build -a -o $(APP_DIR)/Contents/MacOS/SideHuddle ./cmd/side-huddle
+	go build -a -o $(APP_DIR)/Contents/MacOS/HuddleBridge ./cmd/side-huddle
 	cp $(INFO_PLIST) $(APP_DIR)/Contents/Info.plist
 	cp tools/bundle/SideHuddle.icns $(APP_DIR)/Contents/Resources/SideHuddle.icns
-	plutil -replace CFBundleIdentifier          -string "com.ms.side-huddle"  $(APP_DIR)/Contents/Info.plist
+	plutil -replace CFBundleIdentifier          -string "$(BUNDLE_ID)"        $(APP_DIR)/Contents/Info.plist
 	plutil -replace CFBundleShortVersionString  -string "$(APP_VERSION)"      $(APP_DIR)/Contents/Info.plist
 	codesign --force --options runtime          \
 		--entitlements $(ENTITLEMENTS)          \
@@ -108,7 +109,7 @@ run-bundle: bundle
 	@echo "launched — tail: tail -f /tmp/side-hustle.log"
 
 install: bundle
-	-pkill -9 SideHuddle 2>/dev/null || true
+	-pkill -9 HuddleBridge 2>/dev/null || true
 	@sleep 1
 	rm -rf "$(INSTALL_DIR)"
 	ditto "$(APP_DIR)" "$(INSTALL_DIR)"
