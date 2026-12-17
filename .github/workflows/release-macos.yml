@@ -24,7 +24,9 @@ permissions:
 jobs:
   macos-app:
     name: Build · Sign · Notarize · Release
-    runs-on: macos-latest    # arm64 — matches darwin_arm64 static lib target
+    # Intel runner: GitHub's Apple Silicon runners were out of capacity;
+    # package.sh cross-builds the arm64 app.
+    runs-on: macos-15-intel
 
     steps:
       - uses: actions/checkout@v4

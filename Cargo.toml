@@ -11,8 +11,8 @@
     edition     = "2021"
     authors     = ["Ken Chau <kchau@microsoft.com>"]
     license     = "MIT"
-    repository  = "https://github.com/kenotron-ms/side-huddle"
-    homepage    = "https://github.com/kenotron-ms/side-huddle"
+    repository  = "https://github.com/jdurvalino/Huddle-Bridge"
+    homepage    = "https://github.com/jdurvalino/Huddle-Bridge"
     description = "Detect meetings locally and capture audio as WAV"
     keywords    = ["meetings", "audio", "recording", "teams", "zoom"]
     categories  = ["multimedia::audio", "os::macos-apis"]

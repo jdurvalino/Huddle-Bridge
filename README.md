@@ -1,6 +1,6 @@
 # Huddle Bridge
 
-Fork of [side-huddle](https://github.com/kenotron-ms/side-huddle) by Ken Chau (MIT). Huddle Bridge is the macOS menu-bar recorder that feeds a meeting pipeline: it detects Teams, Zoom and Google Meet meetings, records the audio locally and leaves each meeting in its own folder, with a `meeting.json` that tells a folder watcher the recording is complete.
+Based on side-huddle by Ken Chau (MIT license, kept in `LICENSE`). Huddle Bridge is the macOS menu-bar recorder that feeds a meeting pipeline: it detects Teams, Zoom and Google Meet meetings, records the audio locally and leaves each meeting in its own folder, with a `meeting.json` that tells a folder watcher the recording is complete.
 
 ## What changed from side-huddle (phase 1)
 
@@ -62,21 +62,19 @@ The DMG is written to `dist/`.
 
 ---
 
-# side-huddle
+# Library
 
-Detect Teams, Zoom, and Google Meet meetings on your local machine and capture the audio as a WAV file. No cloud, no API keys, no bot joining the call — side-huddle runs invisibly using native OS audio APIs.
+The meeting detection and recording core (the side-huddle library) detects Teams, Zoom, and Google Meet meetings on your local machine and captures the audio as a WAV file. No cloud, no API keys, no bot joining the call: it runs invisibly using native OS audio APIs.
 
 **Supported platforms:** macOS (full) · Windows (stub) · Linux (stub)
 
 ---
 
-## SideHuddle App
+## Huddle Bridge app
 
-**macOS menu-bar app** that automatically detects meetings, records 3-stream audio (mixed, others, self), and transcribes locally with Whisper. No cloud. No API key.
+**macOS menu-bar app** that automatically detects meetings, records 3-stream audio (mixed, others, self), and can transcribe locally with Whisper. No cloud. No API key.
 
-→ **[Download SideHuddle.dmg](https://github.com/kenotron-ms/side-huddle/releases/latest)** (macOS 14.2+, Apple Silicon)
-
-Open the DMG, drag to Applications, and launch. SideHuddle runs in the menu bar — it will prompt for microphone and screen recording permissions the first time it detects a meeting.
+See [Install](#install) at the top of this page for Homebrew and the DMG.
 
 ---
 
