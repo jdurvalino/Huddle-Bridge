@@ -1,17 +1,62 @@
 # Huddle Bridge
 
-Fork of [side-huddle](https://github.com/kenotron-ms/side-huddle) by Ken Chau (MIT). It adds:
+Fork of [side-huddle](https://github.com/kenotron-ms/side-huddle) by Ken Chau (MIT). Huddle Bridge is the macOS menu-bar recorder that feeds a meeting pipeline: it detects Teams, Zoom and Google Meet meetings, records the audio locally and leaves each meeting in its own folder, with a `meeting.json` that tells a folder watcher the recording is complete.
 
-- A recording popup sized to its card (clicks around it reach the app below), draggable, with its position remembered
-- A working **Stop Recording** menu item
-- Menu options: **Record Meetings Automatically**, **Transcribe Locally (Whisper)** (off by default) and **Transcription Language** (Automatic, Português, English)
-- A `meeting.json` written last in each meeting folder (app, title, times, files, participants, speaker timeline) as a "recording complete" marker
-- Buffered WAV writing, and the menu no longer stays stuck in "recording" when nothing was captured
-- Ad-hoc signed DMG builds when no Developer ID certificate is configured
+## What changed from side-huddle (phase 1)
 
-Recordings still go to `~/Documents/SideHuddle`.
+### Recording popup
+- The popup window is sized to its card, so clicks around it reach the app below instead of being blocked.
+- It can be dragged, and its position is remembered between meetings.
 
-The macOS app is ad-hoc signed and not notarized. On first launch macOS blocks it: open **System Settings › Privacy & Security** and choose **Open Anyway**. Microphone and Screen Recording permissions may be requested again after each update.
+### Menu bar
+- **Stop Recording** now stops the recording in progress.
+- **Record Meetings Automatically** starts recording as soon as a meeting is detected, with no popup click (off by default).
+- **Transcribe Locally (Whisper)** turns local transcription after each meeting on or off (off by default).
+- **Transcription Language**: Automatic, Português or English. Any choice other than English uses the multilingual model `ggml-small.bin` when it is installed.
+- The menu no longer stays stuck in "recording" when nothing was captured.
+
+### Output for a meeting pipeline
+Recordings still go to `~/Documents/SideHuddle`, one folder per meeting. `meeting.json` is written last, to a temporary name and then renamed, so a watcher never sees a half-written file. Its fields:
+
+| Field | Content |
+|---|---|
+| `version` | Format version (1) |
+| `app`, `title` | Meeting app and window title |
+| `detected_at`, `recording_started`, `recording_ended`, `duration_sec` | Times of the meeting and the recording |
+| `files` | WAV file names by stream: `mixed`, `others`, `self` |
+| `participants` | Names seen speaking (needs Accessibility, see below) |
+| `speaker_timeline` | `offset_sec` from the start of the recording and the `speakers` at that moment; empty list means silence |
+
+### Core and packaging
+- WAV files are written through a buffer, and an empty recording now ends cleanly.
+- The app is named Huddle Bridge, with bundle id `com.jdurvalino.huddle-bridge`.
+- Without an Apple Developer ID certificate, `packaging/macos/package.sh` signs the app ad-hoc. The signing identity comes from environment variables.
+- `package.sh` builds the Apple Silicon (arm64) app on an Intel Mac too.
+- GitHub Actions (`build-macos.yml`) builds and packages an ad-hoc DMG on every push, on an Intel runner, and keeps it as the `dmg` artifact for 7 days. It can also be started by hand with **Run workflow**.
+
+## Install
+
+1. Download the DMG (for now, the `dmg` artifact of the latest successful **Build macOS App** run in the Actions tab).
+2. Open it and drag **Huddle Bridge** to Applications. Requires macOS 14.2 or later on Apple Silicon.
+3. The app is ad-hoc signed and not notarized, so macOS blocks the first launch. Open **System Settings › Privacy & Security** and choose **Open Anyway**.
+
+## Permissions
+
+| Permission | Needed? | Used for |
+|---|---|---|
+| Microphone | Yes | Recording your voice (`self` stream) |
+| Screen & System Audio Recording | Yes | Capturing the meeting audio (`others` stream) and reading meeting window titles |
+| Accessibility | No | Only the speaker detector, which reads the names on Teams participant tiles. Without it, detection, recording and transcription still work, but `participants` and `speaker_timeline` stay empty |
+
+Microphone and Screen Recording may be asked again after each update, because ad-hoc signed builds change identity.
+
+## Build locally
+
+```bash
+bash packaging/macos/package.sh arm64 0.0.0
+```
+
+The DMG is written to `dist/`.
 
 ---
 
