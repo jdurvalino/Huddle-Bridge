@@ -38,9 +38,30 @@ Recordings still go to `~/Documents/SideHuddle`, one folder per meeting. `meetin
 
 ## Install
 
-1. Download the DMG (for now, the `dmg` artifact of the latest successful **Build macOS App** run in the Actions tab).
-2. Open it and drag **Huddle Bridge** to Applications. Requires macOS 14.2 or later on Apple Silicon.
-3. The app is ad-hoc signed and not notarized, so macOS blocks the first launch. Open **System Settings › Privacy & Security** and choose **Open Anyway**.
+Requires macOS 14.2 or later on Apple Silicon.
+
+### Homebrew
+
+```bash
+brew tap jdurvalino/huddle-bridge https://github.com/jdurvalino/Huddle-Bridge
+brew install --cask huddle-bridge
+```
+
+Update with `brew upgrade --cask huddle-bridge`. The cask lives in `Casks/huddle-bridge.rb` in this repository.
+
+### DMG
+
+1. Download `HuddleBridge-<version>.dmg` from [Releases](https://github.com/jdurvalino/Huddle-Bridge/releases/latest). `SHA256SUMS.txt` in the same release has its checksum.
+2. Open it and drag **Huddle Bridge** to Applications.
+
+### First launch
+
+The app is ad-hoc signed and not notarized, so macOS blocks the first launch. Open **System Settings › Privacy & Security** and choose **Open Anyway**.
+
+### Publishing a new version
+
+1. Create the release `vX.Y.Z` from `main` (Releases page or `git push origin vX.Y.Z`). **Release macOS App** builds the DMG and attaches it with `SHA256SUMS.txt`.
+2. Update `version` and `sha256` in `Casks/huddle-bridge.rb` with the values from `SHA256SUMS.txt` and push to `main`.
 
 ## Permissions
 
