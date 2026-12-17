@@ -14,6 +14,7 @@
 #import <ScreenCaptureKit/ScreenCaptureKit.h>
 #import <UserNotifications/UserNotifications.h>
 #import <ServiceManagement/ServiceManagement.h>
+#import <ApplicationServices/ApplicationServices.h>
 #include <string.h>
 #include "_cgo_export.h"  // goRecordChoiceCallback
 
@@ -35,6 +36,7 @@ static NSString * const kActOpenFolder   = @"OPEN_FOLDER";
 static NSString * const kPrefAutoRecord  = @"SHAutoRecord";        // BOOL, default NO
 static NSString * const kPrefTranscribe  = @"SHTranscribeLocally"; // BOOL, default NO
 static NSString * const kPrefWhisperLang = @"SHWhisperLanguage";   // "auto" | "pt" | "en"
+static NSString * const kPrefDetectSpeakers = @"SHDetectSpeakers";  // BOOL, default NO (needs Accessibility)
 
 // ── Menu controller ──────────────────────────────────────────────────────────
 
@@ -47,6 +49,7 @@ API_AVAILABLE(macos(13.0))
 @property (nonatomic, weak) NSMenuItem *stopItem;   // hidden except while recording
 @property (nonatomic, weak) NSMenuItem *autoRecordItem;
 @property (nonatomic, weak) NSMenuItem *transcribeItem;
+@property (nonatomic, weak) NSMenuItem *speakersItem;
 @property (nonatomic, strong) NSArray<NSMenuItem *> *langItems;
 @property (nonatomic)       BOOL       isRecording;
 @property (nonatomic, copy) NSString  *currentApp;
@@ -57,6 +60,7 @@ API_AVAILABLE(macos(13.0))
 - (void)toggleLoginItem:(id)sender;
 - (void)toggleAutoRecord:(id)sender;
 - (void)toggleTranscribe:(id)sender;
+- (void)toggleDetectSpeakers:(id)sender;
 - (void)pickLanguage:(id)sender;
 - (void)openMicSettings:(id)sender;
 - (void)openScreenRecordingSettings:(id)sender;
@@ -119,6 +123,8 @@ API_AVAILABLE(macos(13.0))
         ? NSControlStateValueOn : NSControlStateValueOff;
     self.transcribeItem.state = [d boolForKey:kPrefTranscribe]
         ? NSControlStateValueOn : NSControlStateValueOff;
+    self.speakersItem.state = [d boolForKey:kPrefDetectSpeakers]
+        ? NSControlStateValueOn : NSControlStateValueOff;
     NSString *lang = [d stringForKey:kPrefWhisperLang] ?: @"auto";
     for (NSMenuItem *it in self.langItems) {
         it.state = [it.representedObject isEqualToString:lang]
@@ -136,6 +142,21 @@ API_AVAILABLE(macos(13.0))
 - (void)toggleTranscribe:(id)sender {
     NSUserDefaults *d = [NSUserDefaults standardUserDefaults];
     [d setBool:![d boolForKey:kPrefTranscribe] forKey:kPrefTranscribe];
+    [self refresh];
+}
+
+// Speaker detection reads Teams participant tiles through the Accessibility
+// API. It is off by default so macOS only asks for that permission when the
+// user turns it on here.
+- (void)toggleDetectSpeakers:(id)sender {
+    NSUserDefaults *d = [NSUserDefaults standardUserDefaults];
+    BOOL on = ![d boolForKey:kPrefDetectSpeakers];
+    [d setBool:on forKey:kPrefDetectSpeakers];
+    goSpeakerDetectionChanged(on ? 1 : 0);
+    if (on && !AXIsProcessTrusted()) {
+        NSDictionary *opts = @{ (__bridge NSString *)kAXTrustedCheckOptionPrompt: @YES };
+        AXIsProcessTrustedWithOptions((__bridge CFDictionaryRef)opts);
+    }
     [self refresh];
 }
 
@@ -417,6 +438,11 @@ void sh_cocoa_activate(void) {
                                       keyEquivalent:@""];
         trItem.target = c;
 
+        NSMenuItem *spkItem = [menu addItemWithTitle:@"Detect Speakers (needs Accessibility)"
+                                              action:@selector(toggleDetectSpeakers:)
+                                       keyEquivalent:@""];
+        spkItem.target = c;
+
         NSMenuItem *langRoot = [menu addItemWithTitle:@"Transcription Language"
                                                action:nil
                                         keyEquivalent:@""];
@@ -461,6 +487,7 @@ void sh_cocoa_activate(void) {
         c.stopItem   = stopItem;
         c.autoRecordItem = autoItem;
         c.transcribeItem = trItem;
+        c.speakersItem   = spkItem;
         c.langItems  = langs;
         menu.delegate = c;
         gController = c;

@@ -34,6 +34,9 @@ const (
 	prefAutoRecord  = "SHAutoRecord"
 	prefTranscribe  = "SHTranscribeLocally"
 	prefWhisperLang = "SHWhisperLanguage"
+	// Speaker detection needs the Accessibility permission, so it is off
+	// until the user turns it on from the menu.
+	prefDetectSpeakers = "SHDetectSpeakers"
 )
 
 // ── Speaker timeline ──────────────────────────────────────────────────────────
@@ -78,6 +81,7 @@ func runListener() {
 	// subfolder (created after RecordingReady — see organizeRecording).
 	baseDir := mustOutputBaseDir()
 	listener.SetOutputDir(baseDir)
+	sh.SetSpeakerDetection(prefBool(prefDetectSpeakers))
 
 	var timeline []speakerEntry
 	var recordingStarted time.Time

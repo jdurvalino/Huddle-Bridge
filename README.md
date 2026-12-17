@@ -12,6 +12,7 @@ Fork of [side-huddle](https://github.com/kenotron-ms/side-huddle) by Ken Chau (M
 - **Stop Recording** now stops the recording in progress.
 - **Record Meetings Automatically** starts recording as soon as a meeting is detected, with no popup click (off by default).
 - **Transcribe Locally (Whisper)** turns local transcription after each meeting on or off (off by default).
+- **Detect Speakers (needs Accessibility)** turns on the speaker detector, which names who is talking (off by default). macOS asks for the Accessibility permission only when you turn it on. A change applies from the next meeting.
 - **Transcription Language**: Automatic, Português or English. Any choice other than English uses the multilingual model `ggml-small.bin` when it is installed.
 - The menu no longer stays stuck in "recording" when nothing was captured.
 
@@ -24,11 +25,12 @@ Recordings still go to `~/Documents/SideHuddle`, one folder per meeting. `meetin
 | `app`, `title` | Meeting app and window title |
 | `detected_at`, `recording_started`, `recording_ended`, `duration_sec` | Times of the meeting and the recording |
 | `files` | WAV file names by stream: `mixed`, `others`, `self` |
-| `participants` | Names seen speaking (needs Accessibility, see below) |
-| `speaker_timeline` | `offset_sec` from the start of the recording and the `speakers` at that moment; empty list means silence |
+| `participants` | Names seen speaking (only with **Detect Speakers** on) |
+| `speaker_timeline` | `offset_sec` from the start of the recording and the `speakers` at that moment; empty list means silence (only with **Detect Speakers** on) |
 
 ### Core and packaging
 - WAV files are written through a buffer, and an empty recording now ends cleanly.
+- The library can turn speaker detection off (`set_speaker_detection` in Rust, `side_huddle_set_speaker_detection` in C, `SetSpeakerDetection` in Go). It stays on by default for library users; the app turns it off unless **Detect Speakers** is on.
 - The app is named Huddle Bridge, with bundle id `com.jdurvalino.huddle-bridge`.
 - Without an Apple Developer ID certificate, `packaging/macos/package.sh` signs the app ad-hoc. The signing identity comes from environment variables.
 - `package.sh` builds the Apple Silicon (arm64) app on an Intel Mac too.
@@ -46,7 +48,7 @@ Recordings still go to `~/Documents/SideHuddle`, one folder per meeting. `meetin
 |---|---|---|
 | Microphone | Yes | Recording your voice (`self` stream) |
 | Screen & System Audio Recording | Yes | Capturing the meeting audio (`others` stream) and reading meeting window titles |
-| Accessibility | No | Only the speaker detector, which reads the names on Teams participant tiles. Without it, detection, recording and transcription still work, but `participants` and `speaker_timeline` stay empty |
+| Accessibility | No | Only the speaker detector, which reads the names on Teams participant tiles. It is off by default and asked for only when you turn on **Detect Speakers**. Without it, detection, recording and transcription still work, but `participants` and `speaker_timeline` stay empty |
 
 Microphone and Screen Recording may be asked again after each update, because ad-hoc signed builds change identity.
 

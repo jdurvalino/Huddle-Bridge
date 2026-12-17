@@ -26,6 +26,19 @@
 
     pub use recorder::MeetingListener;
 
+    /// Turns live speaker detection on or off (macOS; on by default).
+    ///
+    /// Speaker detection reads the meeting window's participant tiles through
+    /// the Accessibility API, so macOS asks for the Accessibility permission
+    /// while it runs.  Recording does not need it.  The setting is read when a
+    /// meeting starts, so a change applies from the next meeting.
+    pub fn set_speaker_detection(enabled: bool) {
+        SPEAKER_DETECTION.store(enabled, std::sync::atomic::Ordering::Relaxed);
+    }
+
+    pub(crate) static SPEAKER_DETECTION: std::sync::atomic::AtomicBool =
+        std::sync::atomic::AtomicBool::new(true);
+
     /// Window + meeting-detection utilities re-exported for examples and external consumers.
     #[cfg(target_os = "macos")]
     pub mod window {

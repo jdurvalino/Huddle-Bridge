@@ -257,6 +257,17 @@ package sidehuddle
     	return l
     }
 
+    // SetSpeakerDetection turns live speaker detection on or off (on by default).
+    // It reads the meeting window through the Accessibility API, so macOS asks
+    // for that permission while it is on. Applies from the next meeting.
+    func SetSpeakerDetection(on bool) {
+    	var v C.int
+    	if on {
+    		v = 1
+    	}
+    	C.side_huddle_set_speaker_detection(v)
+    }
+
     // Start begins monitoring. Returns an error if the library fails to initialise.
     func (l *Listener) Start() error {
     	if C.side_huddle_start(l.handle) != 0 {
