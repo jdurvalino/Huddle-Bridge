@@ -92,6 +92,12 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
+      # The Intel macOS image defaults to Python 3.15, newer than PyO3 supports.
+      - uses: actions/setup-python@v5
+        if: runner.os == 'macOS'
+        with:
+          python-version: "3.13"
+
       - uses: PyO3/maturin-action@v1
         with:
           command:           build
