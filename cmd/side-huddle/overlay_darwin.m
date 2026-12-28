@@ -12,7 +12,7 @@ extern void shOverlayAction(const char *action);
 @end
 
 static void overlay_fit_height(CGFloat h);
-static void overlay_begin_drag(void);
+static void overlay_set_button_rects(NSString *list);
 
 @implementation _SHOverlayDelegate
 - (void)userContentController:(WKUserContentController *)ucc
@@ -23,18 +23,52 @@ static void overlay_begin_drag(void);
         overlay_fit_height([[action substringFromIndex:5] doubleValue]);
         return;
     }
-    if ([action isEqualToString:@"drag"]) {
-        overlay_begin_drag();
+    if ([action hasPrefix:@"buttons:"]) {
+        overlay_set_button_rects([action substringFromIndex:8]);
         return;
     }
     shOverlayAction(action.UTF8String);
 }
 @end
 
+// ── Web view ──────────────────────────────────────────────────────────────
+
+static void overlay_drag(NSEvent *mouseDown);
+
+// The popup's web view.  A press anywhere but on a button drags the window;
+// it is caught here, before WebKit sees it, so the drag starts at once and
+// neither the page nor its process takes part in it.
+@interface _SHOverlayWebView : WKWebView
+// Button frames in the page's (top-left origin) coordinates; nil until the
+// page has reported them.
+@property (nonatomic, copy) NSArray<NSValue *> *buttonRects;
+@end
+
+@implementation _SHOverlayWebView
+// The panel belongs to a background app: act on the first click.
+- (BOOL)acceptsFirstMouse:(NSEvent *)event { return YES; }
+
+- (void)mouseDown:(NSEvent *)event {
+    if (self.buttonRects) {
+        NSPoint p = [self convertPoint:event.locationInWindow fromView:nil];
+        if (!self.isFlipped) p.y = NSHeight(self.bounds) - p.y;
+        BOOL onButton = NO;
+        for (NSValue *v in self.buttonRects) {
+            if (NSPointInRect(p, v.rectValue)) { onButton = YES; break; }
+        }
+        if (!onButton) {
+            overlay_drag(event);
+            return;
+        }
+    }
+    [super mouseDown:event];
+}
+@end
+
 // ── Module state ──────────────────────────────────────────────────────────
 
 static NSPanel            *_gOverlay = nil;
-static WKWebView          *_gWebView = nil;
+static _SHOverlayWebView  *_gWebView = nil;
 static _SHOverlayDelegate *_gODel    = nil;
 
 // ── HTML ──────────────────────────────────────────────────────────────────
@@ -47,8 +81,6 @@ static NSString *overlayHTML = @"<!DOCTYPE html>"
 "-webkit-font-smoothing:antialiased}"
 "#card{position:absolute;top:6px;right:6px;left:6px;cursor:grab;"
 "background:rgba(28,28,30,0.93);"
-"backdrop-filter:blur(24px) saturate(180%);"
-"-webkit-backdrop-filter:blur(24px) saturate(180%);"
 "border-radius:14px;border:0.5px solid rgba(255,255,255,0.1);"
 "box-shadow:0 2px 6px rgba(0,0,0,0.4);"
 "padding:13px 15px;"
@@ -86,10 +118,11 @@ static NSString *overlayHTML = @"<!DOCTYPE html>"
 "var iv=null,sec=0;"
 "function s(a){window.webkit.messageHandlers.sh.postMessage(a)}"
 "function fit(){var c=document.getElementById('card');"
-"s('size:'+Math.ceil(c.offsetTop+c.offsetHeight+6))}"
-"document.addEventListener('mousedown',function(e){"
-"if(e.button!==0||e.target.closest('button'))return;"
-"e.preventDefault();s('drag')});"
+"s('size:'+Math.ceil(c.offsetTop+c.offsetHeight+6));"
+// Layout offsets, not getBoundingClientRect: the card may still be sliding in.
+"s('buttons:'+[].map.call(c.querySelectorAll('button'),function(b){"
+"var x=0,y=0,e=b;while(e){x+=e.offsetLeft;y+=e.offsetTop;e=e.offsetParent}"
+"return [x,y,b.offsetWidth,b.offsetHeight].join(',')}).join(';'))}"
 "function setState(d){"
 "clearInterval(iv);iv=null;sec=0;"
 "document.getElementById('tm').textContent='';"
@@ -142,8 +175,15 @@ static NSPoint overlay_anchor(void) {
 
 // Keep the panel's top-right corner fixed and size it to the visible card,
 // so the transparent part of the window no longer swallows clicks.
+// A new height that arrives during a drag waits for the drag to end.
+static NSTimer *_gDragTimer    = nil;
+static CGFloat  _gPendingHeight = 0;
 static void overlay_fit_height(CGFloat h) {
     if (!_gOverlay || h < 20) return;
+    if (_gDragTimer) {
+        _gPendingHeight = h;
+        return;
+    }
     NSRect f = _gOverlay.frame;
     NSRect nf = NSMakeRect(NSMinX(f), NSMaxY(f) - h, NSWidth(f), h);
     [_gOverlay setFrame:nf display:YES];
@@ -156,35 +196,46 @@ static void overlay_save_position(void) {
            forKey:kOverlayPosKey];
 }
 
-// Move the panel with the mouse until the button is released.  Started from
-// the web view's mousedown, which reaches us asynchronously, so bail out if
-// the button is already up.
-static id _gDragMonitor = nil;
-static void overlay_begin_drag(void) {
-    if (!_gOverlay || _gDragMonitor) return;
-    if (([NSEvent pressedMouseButtons] & 1) == 0) return;
-    NSPoint startMouse  = [NSEvent mouseLocation];
-    NSPoint startOrigin = _gOverlay.frame.origin;
-    _gDragMonitor = [NSEvent addLocalMonitorForEventsMatchingMask:
-                        NSEventMaskLeftMouseDragged | NSEventMaskLeftMouseUp
-                     handler:^NSEvent *(NSEvent *ev) {
-        NSPoint m = [NSEvent mouseLocation];
-        NSPoint o = NSMakePoint(startOrigin.x + (m.x - startMouse.x),
-                                startOrigin.y + (m.y - startMouse.y));
-        [_gOverlay setFrameOrigin:o];
-        if (ev.type == NSEventTypeLeftMouseUp) {
-            // Snap back inside the screen the mouse ended on.
-            NSRect vf = overlay_screen_for(m).visibleFrame;
-            NSRect f  = _gOverlay.frame;
-            f.origin.x = MAX(NSMinX(vf), MIN(f.origin.x, NSMaxX(vf) - NSWidth(f)));
-            f.origin.y = MAX(NSMinY(vf), MIN(f.origin.y, NSMaxY(vf) - NSHeight(f)));
-            [_gOverlay setFrameOrigin:f.origin];
-            overlay_save_position();
-            [NSEvent removeMonitor:_gDragMonitor];
-            _gDragMonitor = nil;
-        }
-        return ev;
+// Parse the page's "x,y,w,h;x,y,w,h" list of button frames.
+static void overlay_set_button_rects(NSString *list) {
+    NSMutableArray<NSValue *> *rects = [NSMutableArray array];
+    for (NSString *item in [list componentsSeparatedByString:@";"]) {
+        NSArray<NSString *> *n = [item componentsSeparatedByString:@","];
+        if (n.count != 4) continue;
+        // Layout offsets are whole pixels, so allow 1 px of rounding.
+        [rects addObject:[NSValue valueWithRect:NSInsetRect(
+            NSMakeRect(n[0].doubleValue, n[1].doubleValue,
+                       n[2].doubleValue, n[3].doubleValue), -1, -1)]];
+    }
+    _gWebView.buttonRects = rects;
+}
+
+// Bring the panel back inside the screen it was dropped on and remember it.
+static void overlay_end_drag(void) {
+    [_gDragTimer invalidate];
+    _gDragTimer = nil;
+    if (_gPendingHeight > 0) {
+        overlay_fit_height(_gPendingHeight);
+        _gPendingHeight = 0;
+    }
+    NSRect vf = overlay_screen_for([NSEvent mouseLocation]).visibleFrame;
+    NSRect f  = _gOverlay.frame;
+    f.origin.x = MAX(NSMinX(vf), MIN(f.origin.x, NSMaxX(vf) - NSWidth(f)));
+    f.origin.y = MAX(NSMinY(vf), MIN(f.origin.y, NSMaxY(vf) - NSHeight(f)));
+    [_gOverlay setFrameOrigin:f.origin];
+    overlay_save_position();
+}
+
+// Hand the drag to the window server, which moves the panel along with the
+// pointer by itself, as it does for a title bar.  It may keep the mouse-up,
+// so a light timer notices when the button is released.
+static void overlay_drag(NSEvent *mouseDown) {
+    if (!_gOverlay || _gDragTimer) return;
+    _gDragTimer = [NSTimer timerWithTimeInterval:0.05 repeats:YES block:^(NSTimer *t) {
+        if (([NSEvent pressedMouseButtons] & 1) == 0) overlay_end_drag();
     }];
+    [[NSRunLoop mainRunLoop] addTimer:_gDragTimer forMode:NSRunLoopCommonModes];
+    [_gOverlay performWindowDragWithEvent:mouseDown];
 }
 
 void overlay_ensure_created(void) {
@@ -217,7 +268,7 @@ void overlay_ensure_created(void) {
     [cfg.userContentController addScriptMessageHandler:
         (_gODel = [[_SHOverlayDelegate alloc] init]) name:@"sh"];
 
-    _gWebView = [[WKWebView alloc] initWithFrame:NSMakeRect(0, 0, w, h) configuration:cfg];
+    _gWebView = [[_SHOverlayWebView alloc] initWithFrame:NSMakeRect(0, 0, w, h) configuration:cfg];
     [_gWebView setValue:@NO forKey:@"drawsBackground"];
     _gWebView.autoresizingMask = NSViewWidthSizable | NSViewHeightSizable;
     _gOverlay.contentView = _gWebView;
