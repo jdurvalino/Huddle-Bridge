@@ -206,7 +206,7 @@ Integer constants identifying the event type. Check `event->kind` in your callba
 | `SH_PERMISSION_STATUS` | `0` | Each macOS permission is checked on `side_huddle_start()`. Not emitted on Windows / Linux |
 | `SH_PERMISSIONS_GRANTED` | `1` | All required permissions are OK. Emitted immediately on non-macOS platforms |
 | `SH_MEETING_DETECTED` | `2` | Meeting mic activity sustained for 2 seconds |
-| `SH_MEETING_UPDATED` | `3` | Window title identified — `app` and `title` are set |
+| `SH_MEETING_UPDATED` | `3` | Meeting window title found or changed (can fire more than once) — `app` and `title` are set |
 | `SH_MEETING_ENDED` | `4` | Meeting stopped (window closed or mic went silent) |
 | `SH_RECORDING_STARTED` | `5` | Audio capture began |
 | `SH_RECORDING_ENDED` | `6` | Capture stopped; WAV is being written |

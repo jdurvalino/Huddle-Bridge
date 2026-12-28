@@ -124,11 +124,9 @@
 
         #[cfg(target_os = "macos")]
         {
-            use platform::darwin::window::cg_window_owner;
             use platform::darwin::window_watcher::WindowWatcher;
             use platform::darwin::speaker::SpeakerWatcher;
 
-            let owner  = cg_window_owner(&app);
             let inner2 = Arc::clone(&inner);
             let inner3 = Arc::clone(&inner);
             let inner4 = Arc::clone(&inner);
@@ -136,7 +134,7 @@
             let app4   = app.clone();
 
             g.win_watcher = Some(WindowWatcher::start(
-                owner,
+                app.clone(),
                 move || fire_ended(Arc::clone(&inner2)),
                 move |title| fire_updated(Arc::clone(&inner3), app3.clone(), title),
             ));
@@ -146,7 +144,6 @@
             if crate::SPEAKER_DETECTION.load(std::sync::atomic::Ordering::Relaxed) {
                 g.speaker_watcher = Some(SpeakerWatcher::start(
                     app4.clone(),
-                    pid,
                     move |at, speakers| {
                         let g2 = inner4.lock().unwrap();
                         if !g2.in_meeting { return; }

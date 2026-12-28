@@ -78,6 +78,7 @@
         uint32_t speaker_frames;               /**< Times the window was examined; 0 = detection off */
         uint32_t speaker_frames_without_tiles; /**< Of those, times no participant tile was readable */
         uint32_t speaker_interval_ms;          /**< Average time between two examinations            */
+        uint32_t speaker_accessibility;        /**< 1 = macOS allowed the Accessibility API          */
         const char* visible_participants;      /**< Tab-separated names on the participant tiles     */
     } SHRecordingInfo;
 

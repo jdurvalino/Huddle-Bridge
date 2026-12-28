@@ -521,49 +521,6 @@ void sh_cocoa_terminate(void) {
     dispatch_async(dispatch_get_main_queue(), ^{ [NSApp terminate:nil]; });
 }
 
-// Scan on-screen windows for a meeting-looking title owned by `app`.
-// Returns a heap-allocated UTF-8 string (caller must free) or NULL.
-// Requires Screen Recording permission to read window titles — which we have
-// by the time we're recording, so the scan is reliable from that point on.
-const char *sh_cocoa_find_meeting_title(const char *app) {
-    if (!app) return NULL;
-    NSString *appName = [NSString stringWithUTF8String:app];
-
-    CFArrayRef windows = CGWindowListCopyWindowInfo(
-        kCGWindowListOptionOnScreenOnly | kCGWindowListExcludeDesktopElements,
-        kCGNullWindowID);
-    if (!windows) return NULL;
-
-    NSArray *chromeTitles = @[@"Calendar", @"Chat", @"Activity", @"Files",
-                              @"Apps", @"Teams", @"Settings", @"Search",
-                              @"Help", @"More", @"Home"];
-
-    NSString *best = nil;
-    CFIndex n = CFArrayGetCount(windows);
-    for (CFIndex i = 0; i < n; i++) {
-        NSDictionary *w = (__bridge NSDictionary *)CFArrayGetValueAtIndex(windows, i);
-        NSString *ownerName = w[(id)kCGWindowOwnerName];
-        NSString *title     = w[(id)kCGWindowName];
-        if (![ownerName isEqualToString:appName]) continue;
-        if (title.length == 0)                    continue;
-        if ([title isEqualToString:appName])      continue;
-
-        if ([appName isEqualToString:@"Microsoft Teams"] &&
-            [title hasSuffix:@" | Microsoft Teams"]) {
-            NSString *prefix = [title substringToIndex:
-                title.length - @" | Microsoft Teams".length];
-            if ([chromeTitles containsObject:prefix]) continue;
-        }
-
-        best = title;
-        break;
-    }
-    CFRelease(windows);
-
-    if (!best) return NULL;
-    return strdup([best UTF8String]);
-}
-
 // Set/clear the menu-bar recording indicator. Thread-safe — hops to main.
 void sh_cocoa_set_recording(int recording, const char *app, const char *title) {
     BOOL rec = recording != 0;
@@ -594,64 +551,6 @@ void sh_cocoa_notify(const char *title, const char *body) {
         addNotificationRequest:req withCompletionHandler:^(NSError * _Nullable error) {
             (void)error;
     }];
-}
-
-// Return the CGWindowID of the largest on-screen layer-0 window (≥10 000 px²)
-// whose CGWindowOwnerName contains `app` (case-insensitive). Returns 0 if not found.
-// Mirrors Rust's find_primary_window logic so both watchers agree on the window.
-uint32_t sh_cocoa_find_meeting_window_id(const char *app_cstr) {
-    if (!app_cstr) return 0;
-    NSString *appLower = [[NSString stringWithUTF8String:app_cstr] lowercaseString];
-
-    CFArrayRef windows = CGWindowListCopyWindowInfo(
-        kCGWindowListOptionOnScreenOnly | kCGWindowListExcludeDesktopElements,
-        kCGNullWindowID);
-    if (!windows) return 0;
-
-    uint32_t bestID  = 0;
-    CGFloat  bestArea = 0;
-    CFIndex  n = CFArrayGetCount(windows);
-
-    for (CFIndex i = 0; i < n; i++) {
-        NSDictionary *w = (__bridge NSDictionary *)CFArrayGetValueAtIndex(windows, i);
-
-        NSNumber *layer = w[(id)kCGWindowLayer];
-        if (layer && layer.intValue != 0) continue;
-
-        NSString *owner = [w[(id)kCGWindowOwnerName] lowercaseString];
-        if (!owner || ![owner containsString:appLower]) continue;
-
-        NSDictionary *bounds = w[(id)kCGWindowBounds];
-        if (!bounds) continue;
-        CGFloat area = [bounds[@"Width"] floatValue] * [bounds[@"Height"] floatValue];
-        if (area < 10000.0) continue;
-
-        if (area > bestArea) {
-            bestArea = area;
-            NSNumber *wid = w[(id)kCGWindowNumber];
-            bestID = wid ? (uint32_t)wid.unsignedIntValue : 0;
-        }
-    }
-    CFRelease(windows);
-    return bestID;
-}
-
-// Returns 1 if a window with window_id still exists in the full window list
-// (including hidden/minimized windows), 0 otherwise.
-int sh_cocoa_window_exists(uint32_t window_id) {
-    if (window_id == 0) return 0;
-    CFArrayRef windows = CGWindowListCopyWindowInfo(kCGWindowListOptionAll, kCGNullWindowID);
-    if (!windows) return 0;
-
-    BOOL found = NO;
-    CFIndex n = CFArrayGetCount(windows);
-    for (CFIndex i = 0; i < n && !found; i++) {
-        NSDictionary *w = (__bridge NSDictionary *)CFArrayGetValueAtIndex(windows, i);
-        NSNumber *wid = w[(id)kCGWindowNumber];
-        if (wid && (uint32_t)wid.unsignedIntValue == window_id) found = YES;
-    }
-    CFRelease(windows);
-    return found ? 1 : 0;
 }
 
 // Show a modal NSAlert asking whether to record the detected meeting.

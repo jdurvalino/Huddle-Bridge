@@ -20,6 +20,8 @@
     };
     use std::ffi::c_void;
 
+    use crate::meeting_window::Window;
+
     /// Returns the title of the Teams/Zoom/etc window whose PID has an active
     /// CoreAudio input session. Returns None if no such window exists.
     pub(crate) fn window_title_for_audio_input_pid(owner_substr: &str) -> Option<String> {
@@ -149,10 +151,9 @@
 
     // ── Window watcher helpers ────────────────────────────────────────────────
     //
-    // These mirror the Go window_darwin.go findPrimaryWindow / cgWindowExists /
-    // cgWindowOwner functions.  They are used by WindowWatcher (window_watcher.rs)
-    // to identify the call window when a meeting starts and then watch for its
-    // closure.
+    // `list_windows` feeds `crate::meeting_window`, which decides which window is
+    // the meeting.  `find_primary_window` only knows the largest one, and is used
+    // for the Zoom pre-join check and the examples.
 
     /// kCGWindowListOptionOnScreenOnly  (CGWindowListOption bitmask bit 0)
     const CG_ON_SCREEN_ONLY: u32 = 1;
@@ -162,9 +163,9 @@
     /// Find the most prominent on-screen layer-0 window whose owner name contains
     /// `owner_substr` (case-insensitive).  Returns `(CGWindowID, title)`.
     ///
-    /// "Most prominent" = largest area, which reliably selects the real call /
-    /// main window over the many tiny hidden auxiliary windows (1×1 NRC stubs,
-    /// toolbar strips, etc.) that apps such as Teams keep around permanently.
+    /// "Most prominent" = largest area, which skips the many tiny auxiliary
+    /// windows that apps such as Teams keep around.  It is not necessarily the
+    /// meeting: the main window can be larger.
     ///
     /// We deliberately do NOT check per-window audio-input state here.  Teams 2.x
     /// routes audio through worker-helper processes that own no CGWindowList
@@ -218,6 +219,35 @@
 
         unsafe { CFRelease(array_ref as CFTypeRef); }
         best_id.map(|id| (id, best_title))
+    }
+
+    /// Lists the normal windows of `owner_substr` that are big enough to be a
+    /// meeting, front to back.  With `on_screen` only the ones visible now, else
+    /// also hidden and minimised ones.  Titles need Screen Recording.
+    ///
+    /// Small floating layers count too: the Teams compact view is one of them.
+    pub(crate) fn list_windows(owner_substr: &str, on_screen: bool) -> Vec<Window> {
+        let options = if on_screen { CG_ON_SCREEN_ONLY | CG_EXCL_DESKTOP } else { 0 };
+        let array_ref: CFArrayRef = unsafe {
+            CGWindowListCopyWindowInfo(options as _, kCGNullWindowID) as CFArrayRef
+        };
+        if array_ref.is_null() { return Vec::new(); }
+        let owner_lower = owner_substr.to_lowercase();
+        let count = unsafe { CFArrayGetCount(array_ref) };
+        let windows = (0..count).filter_map(|i| {
+            let item = unsafe { CFArrayGetValueAtIndex(array_ref, i) };
+            if item.is_null() { return None; }
+            let dict = item as CFDictionaryRef;
+            if !(0..=3).contains(&dict_get_i32(dict, "kCGWindowLayer").unwrap_or(0)) { return None; }
+            let owner = dict_get_string(dict, "kCGWindowOwnerName").unwrap_or_default();
+            if !owner.to_lowercase().contains(&owner_lower) { return None; }
+            let area = window_area(dict);
+            if area < 10_000.0 { return None; }
+            let id = dict_get_i32(dict, "kCGWindowNumber").filter(|&n| n != 0)? as u32;
+            Some(Window { id, title: dict_get_string(dict, "kCGWindowName").unwrap_or_default(), area })
+        }).collect();
+        unsafe { CFRelease(array_ref as CFTypeRef); }
+        windows
     }
 
     /// Returns `true` if a window with `window_id` is still present in the full

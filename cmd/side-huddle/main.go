@@ -86,7 +86,7 @@ func runListener() {
 		changes          []meetingfile.Change
 		recordingStarted time.Time
 	}
-	var titleStop chan struct{} // closed when current recording ends
+	recording := false
 
 	listener.On(func(e *sh.Event) {
 		switch e.Kind {
@@ -129,30 +129,19 @@ func runListener() {
 			}()
 
 		case sh.MeetingUpdated:
-			kept := filterWindowTitle(e.Title, e.App)
-			if kept == "" {
-				fmt.Printf("📝  title (filtered): %q\n", e.Title)
-			} else {
-				fmt.Printf("📝  title: %q\n", kept)
-				meeting.title = kept
-				// If we're already recording, refresh the menu bar with the
-				// title that just became known (window watcher fires after
-				// MeetingDetected + often after RecordingStarted).
+			// The library reports a title only when it is sure which window is
+			// the meeting, and again when it changes.
+			fmt.Printf("📝  title: %q\n", e.Title)
+			meeting.title = e.Title
+			if recording {
 				cocoaSetRecording(true, meeting.app, meeting.title)
 			}
 
 		case sh.RecordingStarted:
 			fmt.Println("⏺   recording…")
 			speech.Begin()
+			recording = true
 			cocoaSetRecording(true, meeting.app, meeting.title)
-			// Start a window-title poller: the Rust core's MeetingUpdated
-			// emits only once and may grab a chrome title (Calendar tab).
-			// Scan CGWindowList ourselves until a meeting-shaped title lands.
-			// The poller also watches for the meeting window to close and
-			// calls StopRecording() as a Go-side fallback alongside the
-			// Rust window watcher.
-			titleStop = make(chan struct{})
-			go pollMeetingTitle(meeting.app, &meeting, listener, titleStop)
 
 		case sh.SpeakerChanged:
 			speech.Add(e.AudioOffset, e.Speakers)
@@ -173,10 +162,7 @@ func runListener() {
 		case sh.RecordingEnded:
 			fmt.Println("⏹   saving…")
 			cocoaSetRecording(false, "", "")
-			if titleStop != nil {
-				close(titleStop)
-				titleStop = nil
-			}
+			recording = false
 			finished.meeting = meeting
 			finished.changes = speech.Take()
 			finished.recordingStarted = recordingStarted
@@ -261,6 +247,9 @@ func printTurns(turns []meetingfile.Turn, info sh.RecordingInfo) {
 	switch {
 	case info.SpeakerFrames == 0:
 		fmt.Println("(speaker detection is off)")
+		return
+	case !info.SpeakerAccessibility:
+		fmt.Println("(speaker detection is on, but macOS did not allow Accessibility)")
 		return
 	case len(turns) == 0:
 		fmt.Printf("(nobody seen speaking; participant tiles were readable in %d of %d looks)\n",
@@ -660,7 +649,7 @@ func max(a, b int) int {
 type meetingState struct {
 	started          time.Time
 	app              string
-	title            string          // populated from MeetingUpdated / title poller
+	title            string          // from MeetingUpdated; empty until the meeting window is known
 	participantsSeen map[string]bool // names seen speaking during the recording
 }
 
@@ -736,115 +725,6 @@ func fileStemFromMeeting(m meetingState) string {
 		}
 	}
 	return "recording"
-}
-
-// pollMeetingTitle scans on-screen windows every few seconds to:
-//  1. Update m.title + the menu bar when a better meeting-shaped title is found.
-//  2. Detect meeting-window closure as a Go-side fallback alongside the Rust
-//     window watcher. Phase 1 finds the primary meeting window by ID; Phase 2
-//     watches that ID for removal and calls l.StopRecording() when it's gone.
-//
-// The goroutine exits when `stop` is closed (i.e. when RecordingEnded fires).
-func pollMeetingTitle(app string, m *meetingState, l *sh.Listener, stop <-chan struct{}) {
-	ticker := time.NewTicker(3 * time.Second)
-	defer ticker.Stop()
-
-	var watchID uint32 // Phase 2: CGWindowID of the identified meeting window
-
-	for {
-		select {
-		case <-stop:
-			return
-		case <-ticker.C:
-			// ── Title update ──────────────────────────────────────────────
-			raw := cocoaFindMeetingTitle(app)
-			t := filterWindowTitle(raw, app)
-			if t != "" && t != m.title {
-				fmt.Printf("📝  title (polled): %q\n", t)
-				m.title = t
-				cocoaSetRecording(true, m.app, t)
-			}
-
-			// ── Window-close detection (Go-side fallback) ─────────────────
-			if watchID == 0 {
-				// Phase 1: find the primary meeting window by CGWindowID.
-				// cocoaFindMeetingWindowID picks the largest layer-0 window
-				// owned by app, mirroring the Rust window watcher's logic.
-				if id := cocoaFindMeetingWindowID(app); id != 0 {
-					watchID = id
-					fmt.Printf("👁   watching window %d for closure\n", watchID)
-				}
-			} else {
-				// Phase 2: has the watched window been destroyed?
-				if !cocoaWindowExists(watchID) {
-					fmt.Println("🔴  meeting window closed (Go-side detection) — stopping recording")
-					l.StopRecording()
-					return
-				}
-			}
-		}
-	}
-}
-
-// filterWindowTitle drops window titles that are clearly app chrome (e.g.,
-// the Teams main window showing "Calendar | Microsoft Teams") and returns
-// the original title otherwise. Returning "" means "no useful title" — the
-// caller keeps whatever meeting name it already had.
-//
-// The window watcher in the Rust core grabs the first visible window from
-// the meeting app's process; if the user has Teams open on the Calendar tab
-// while a call is in progress, that chrome window can win the race over the
-// actual call window.
-func filterWindowTitle(title, app string) string {
-	title = strings.TrimSpace(title)
-	if title == "" || title == app {
-		return ""
-	}
-	switch app {
-	case "Microsoft Teams":
-		// Teams chrome titles take the shape "<TabName> | Microsoft Teams".
-		// Drop those — real meeting windows use "<MeetingName> | Microsoft Teams"
-		// but the tab names (Calendar, Chat, etc.) are enumerable; anything
-		// outside this list is likely a real meeting.
-		chromeTabs := []string{"Calendar", "Chat", "Activity", "Files", "Apps",
-			"Teams", "Settings", "Search", "Help", "More", "Home"}
-		if strings.HasSuffix(title, " | Microsoft Teams") {
-			prefix := strings.TrimSuffix(title, " | Microsoft Teams")
-			for _, tab := range chromeTabs {
-				if prefix == tab {
-					return ""
-				}
-			}
-			// Real meeting — strip the Teams-inserted junk (time prefix,
-			// bracketed channel/room tags) down to the semantic title.
-			return cleanTeamsMeetingTitle(prefix)
-		}
-	case "zoom.us", "Zoom":
-		// Zoom's main window is just "Zoom" or "Zoom Meetings"; real meeting
-		// windows have the meeting ID/name.
-		if title == "Zoom" || title == "Zoom Meetings" {
-			return ""
-		}
-	}
-	return title
-}
-
-// Teams decorates meeting window titles with a leading time range and
-// trailing channel/room tags. Strip both so the menu bar and folder name
-// show just the meaningful meeting name.
-//
-//	"2:05-2:30 BIC Product Day | Power Platform [Virtual] (General)"
-//	→ "BIC Product Day | Power Platform"
-var (
-	teamsLeadingTime = regexp.MustCompile(
-		`^\d{1,2}:\d{2}(?:\s*(?:AM|PM))?(?:\s*[-–—]\s*\d{1,2}:\d{2}(?:\s*(?:AM|PM))?)?\s+`)
-	teamsTrailingTags = regexp.MustCompile(`(?:\s*[\[(][^\])]*[\])])+$`)
-)
-
-func cleanTeamsMeetingTitle(s string) string {
-	s = teamsLeadingTime.ReplaceAllString(s, "")
-	s = teamsTrailingTags.ReplaceAllString(s, "")
-	return strings.TrimSpace(s)
 }
 
 // isOneOnOne returns true when the meeting appears to be a 1:1:
@@ -935,6 +815,7 @@ func meetingFile(ev *sh.Event, m meetingState, changes []meetingfile.Change, req
 			Frames:             r.SpeakerFrames,
 			FramesWithoutTiles: r.SpeakerFramesWithoutTiles,
 			Interval:           r.SpeakerInterval,
+			Accessibility:      r.SpeakerAccessibility,
 		},
 	}
 }

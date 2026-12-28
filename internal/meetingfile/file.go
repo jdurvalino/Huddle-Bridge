@@ -32,6 +32,7 @@ type Stream struct {
 type Detection struct {
 	Frames, FramesWithoutTiles int
 	Interval                   time.Duration
+	Accessibility              bool // macOS allowed reading the tiles
 }
 
 // Input is everything that goes into the file.
@@ -60,6 +61,7 @@ type turnJSON struct {
 
 type detectionJSON struct {
 	Enabled            bool    `json:"enabled"`
+	Accessibility      bool    `json:"accessibility"`
 	Source             string  `json:"source"`
 	Frames             int     `json:"frames"`
 	FramesWithoutTiles int     `json:"frames_without_tiles"`
@@ -128,6 +130,7 @@ func (in Input) Encode() ([]byte, error) {
 		RecordedBy:          in.RecordedBy,
 		SpeakerDetection: detectionJSON{
 			Enabled:            in.Detection.Frames > 0,
+			Accessibility:      in.Detection.Accessibility,
 			Source:             "teams_window",
 			Frames:             in.Detection.Frames,
 			FramesWithoutTiles: in.Detection.FramesWithoutTiles,

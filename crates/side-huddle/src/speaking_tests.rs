@@ -268,12 +268,13 @@ fn losing_sight_of_the_window_ends_the_turn() {
 fn stats_tell_blind_frames_apart() {
     let t0 = Instant::now();
     stats_begin();
-    stats_frame(t0, Some(&set(&["Ana"])));
-    stats_frame(t0 + Duration::from_millis(200), Some(&set(&["Bruno"])));
-    stats_frame(t0 + Duration::from_millis(600), None);
+    stats_frame(t0, Some(&set(&["Ana"])), true);
+    stats_frame(t0 + Duration::from_millis(200), Some(&set(&["Bruno"])), true);
+    stats_frame(t0 + Duration::from_millis(600), None, true);
     let s = stats_end();
     assert_eq!((s.frames, s.frames_without_tiles, s.interval), (3, 1, Duration::from_millis(300)));
     assert_eq!(s.visible, set(&["Ana", "Bruno"]));
-    stats_frame(t0, None);
+    assert!(s.accessibility);
+    stats_frame(t0, None, true);
     assert_eq!(stats_end(), SpeakerDetectionStats::default());
 }

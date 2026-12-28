@@ -12,9 +12,6 @@ void sh_cocoa_run(void);
 void sh_cocoa_terminate(void);
 void sh_cocoa_notify(const char *title, const char *body);
 void sh_cocoa_set_recording(int recording, const char *app, const char *title);
-const char *sh_cocoa_find_meeting_title(const char *app);
-uint32_t sh_cocoa_find_meeting_window_id(const char *app);
-int sh_cocoa_window_exists(uint32_t window_id);
 int sh_pref_bool(const char *key);
 char *sh_pref_string(const char *key);
 */
@@ -56,22 +53,6 @@ func cocoaNotify(title, body string) {
 	C.sh_cocoa_notify(ct, cb)
 }
 
-// cocoaFindMeetingTitle scans on-screen windows for a non-chrome window owned
-// by `app` and returns its title. Returns "" if none is found. The Rust core's
-// window watcher is lazy and emits MeetingUpdated only once at detection, so
-// we poll this periodically to pick up the meeting window once the user has
-// it in the foreground.
-func cocoaFindMeetingTitle(app string) string {
-	ca := C.CString(app)
-	defer C.free(unsafe.Pointer(ca))
-	ct := C.sh_cocoa_find_meeting_title(ca)
-	if ct == nil {
-		return ""
-	}
-	defer C.free(unsafe.Pointer(ct))
-	return C.GoString(ct)
-}
-
 // cocoaSetRecording flips the menu-bar icon + title to reflect an in-progress
 // meeting recording. Pass recording=false to return to the idle waveform icon.
 // Safe from any goroutine — the native side hops to the main queue internally.
@@ -85,20 +66,6 @@ func cocoaSetRecording(recording bool, app, title string) {
 	defer C.free(unsafe.Pointer(ca))
 	defer C.free(unsafe.Pointer(ct))
 	C.sh_cocoa_set_recording(r, ca, ct)
-}
-
-// cocoaFindMeetingWindowID returns the CGWindowID of the largest on-screen
-// layer-0 window owned by app (case-insensitive substring), or 0 if not found.
-func cocoaFindMeetingWindowID(app string) uint32 {
-	ca := C.CString(app)
-	defer C.free(unsafe.Pointer(ca))
-	return uint32(C.sh_cocoa_find_meeting_window_id(ca))
-}
-
-// cocoaWindowExists returns true if a window with the given CGWindowID is
-// still present in the full window list (including hidden/minimized windows).
-func cocoaWindowExists(id uint32) bool {
-	return C.sh_cocoa_window_exists(C.uint32_t(id)) != 0
 }
 
 // prefBool reads a boolean user preference set from the menu (NSUserDefaults).

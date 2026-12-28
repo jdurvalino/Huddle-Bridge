@@ -20,6 +20,7 @@
     mod apps;
     mod clock;
     mod ffi;
+    mod meeting_window;
     mod mix;
     mod monitor;
     mod platform;
