@@ -104,7 +104,7 @@ func main() {
 | `sh.PermissionStatus` | Each macOS permission is checked on `Start()` |
 | `sh.PermissionsGranted` | All required permissions are OK (immediate on Windows/Linux) |
 | `sh.MeetingDetected` | Meeting mic activity sustained for 2 seconds |
-| `sh.MeetingUpdated` | Window title identified — includes app name and title |
+| `sh.MeetingUpdated` | Meeting window title found or changed (can fire more than once) — includes app name and title |
 | `sh.MeetingEnded` | Meeting stopped (window closed or mic went silent) |
 | `sh.RecordingStarted` | Audio capture began |
 | `sh.RecordingEnded` | Capture stopped, WAV is being finalized |

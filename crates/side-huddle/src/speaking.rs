@@ -336,6 +336,9 @@ pub struct SpeakerDetectionStats {
     /// Of those, times no participant tile could be read (window hidden,
     /// Accessibility not granted, unsupported app).
     pub frames_without_tiles: u32,
+    /// macOS let the app use the Accessibility API in the last look.  Without
+    /// it no tile can be read.
+    pub accessibility: bool,
     /// Average time between two examinations.
     pub interval: Duration,
     /// Names on the participant tiles, whether they spoke or not.
@@ -356,10 +359,11 @@ pub(crate) fn stats_begin() {
 }
 
 /// `names` is `None` when no tile could be read.
-pub(crate) fn stats_frame(at: Instant, names: Option<&BTreeSet<String>>) {
+pub(crate) fn stats_frame(at: Instant, names: Option<&BTreeSet<String>>, accessibility: bool) {
     let mut guard = COLLECTOR.lock().unwrap();
     let Some(c) = guard.as_mut() else { return };
     c.stats.frames += 1;
+    c.stats.accessibility = accessibility;
     match names {
         Some(n) => c.stats.visible.extend(n.iter().cloned()),
         None    => c.stats.frames_without_tiles += 1,

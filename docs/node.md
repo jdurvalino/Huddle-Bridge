@@ -98,7 +98,7 @@ Event kinds are plain strings in Node.js (no enum):
 | `"PermissionStatus"` | Each macOS permission is checked on `start()` |
 | `"PermissionsGranted"` | All required permissions are OK (immediate on Windows/Linux) |
 | `"MeetingDetected"` | Meeting mic activity sustained for 2 seconds |
-| `"MeetingUpdated"` | Window title identified — includes app name and title |
+| `"MeetingUpdated"` | Meeting window title found or changed (can fire more than once) — includes app name and title |
 | `"MeetingEnded"` | Meeting stopped (window closed or mic went silent) |
 | `"RecordingStarted"` | Audio capture began |
 | `"RecordingEnded"` | Capture stopped, WAV is being finalized |

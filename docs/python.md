@@ -82,7 +82,7 @@ with listener:
 | `EventKind.PERMISSION_STATUS` | Each macOS permission is checked on `start()` |
 | `EventKind.PERMISSIONS_GRANTED` | All required permissions are OK (immediate on Windows/Linux) |
 | `EventKind.MEETING_DETECTED` | Meeting mic activity sustained for 2 seconds |
-| `EventKind.MEETING_UPDATED` | Window title identified — includes app name and title |
+| `EventKind.MEETING_UPDATED` | Meeting window title found or changed (can fire more than once) — includes app name and title |
 | `EventKind.MEETING_ENDED` | Meeting stopped (window closed or mic went silent) |
 | `EventKind.RECORDING_STARTED` | Audio capture began |
 | `EventKind.RECORDING_ENDED` | Capture stopped, WAV is being finalized |

@@ -116,6 +116,7 @@
             pub speaker_frames:               u32,  // window examined n times; 0 = detection off
             pub speaker_frames_without_tiles: u32,  // … of which no participant tile was readable
             pub speaker_interval_ms:          u32,  // average time between examinations
+            pub speaker_accessibility:        u32,  // 1 = macOS allowed the Accessibility API
             pub visible_participants: *const c_char, // tab-separated names on the tiles
         }
 
@@ -123,7 +124,7 @@
             const NONE: Self = Self {
                 others_started_ms: 0, others_ended_ms: 0, others_duration_ms: 0,
                 self_started_ms: 0, self_ended_ms: 0, self_duration_ms: 0,
-                speaker_frames: 0, speaker_frames_without_tiles: 0, speaker_interval_ms: 0,
+                speaker_frames: 0, speaker_frames_without_tiles: 0, speaker_interval_ms: 0, speaker_accessibility: 0,
                 visible_participants: std::ptr::null(),
             };
         }
@@ -239,6 +240,7 @@
                         speaker_frames:               speaker_detection.frames,
                         speaker_frames_without_tiles: speaker_detection.frames_without_tiles,
                         speaker_interval_ms:          speaker_detection.interval.as_millis() as u32,
+                        speaker_accessibility:        speaker_detection.accessibility as u32,
                         visible_participants: str_ptr(
                             &speaker_detection.visible.iter().map(String::as_str)
                                 .collect::<Vec<_>>().join("\t"), &mut s5),

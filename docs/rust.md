@@ -117,7 +117,7 @@ pub enum Event { ... }
 | `PermissionStatus` | `permission`, `status` | Each macOS permission is checked on `start()`. Not emitted on Windows / Linux |
 | `PermissionsGranted` | — | All required permissions are OK. Emitted immediately on non-macOS platforms |
 | `MeetingDetected` | `app`, `pid` | Meeting mic activity sustained for 2 seconds |
-| `MeetingUpdated` | `app`, `title` | Window title identified via window scan |
+| `MeetingUpdated` | `app`, `title` | Meeting window title found or changed; can fire more than once |
 | `MeetingEnded` | `app` | Meeting stopped (window closed or mic went silent) |
 | `RecordingStarted` | `app` | Audio capture began |
 | `RecordingEnded` | `app` | Capture stopped; WAV is being written |

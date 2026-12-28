@@ -22,7 +22,7 @@ Recordings still go to `~/Documents/SideHuddle`, one folder per meeting. `meetin
 | Field | Content |
 |---|---|
 | `version` | Format version (2). Version 1 had unreliable names and times |
-| `app`, `title` | Meeting app and window title |
+| `app`, `title` | Meeting app and meeting name, taken from the title of the meeting window, without organisation or account. `title` is missing when it is not clear which window is the meeting |
 | `detected_at` | When the meeting was detected |
 | `recording_started`, `recording_ended`, `duration_sec` | Capture time of the first and last sample, with time zone, and length of the audio |
 | `files` | WAV file names by stream: `mixed`, `others`, `self` |
@@ -33,7 +33,7 @@ Recordings still go to `~/Documents/SideHuddle`, one folder per meeting. `meetin
 | `visible_participants` | Names seen on participant tiles, whether they spoke or not. Teams does not show everyone in large meetings |
 | `speaker_turns` | One entry per stretch of speech, by start time: `name`, `start_sec`, `end_sec`. People speaking at the same time overlap |
 | `speaker_timeline` | The same information as changes: `offset_sec` and the `speakers` from then on; empty list means nobody |
-| `speaker_detection` | `enabled`; `frames`, how many times the window was examined; `frames_without_tiles`, how many of those showed no participant tile (window hidden, no Accessibility permission, app other than Teams); `interval_sec`, average time between two looks |
+| `speaker_detection` | `enabled`; `accessibility`, whether macOS allowed reading the tiles; `frames`, how many times the window was examined; `frames_without_tiles`, how many of those showed no participant tile (window hidden, nobody else in the meeting yet, no Accessibility permission, app other than Teams); `interval_sec`, average time between two looks |
 
 The names and speech fields are filled only with **Detect Speakers** on. Example, with invented names:
 
@@ -69,6 +69,7 @@ The names and speech fields are filled only with **Detect Speakers** on. Example
   "recorded_by": "Carla Exemplo",
   "speaker_detection": {
     "enabled": true,
+    "accessibility": true,
     "source": "teams_window",
     "frames": 50,
     "frames_without_tiles": 2,
@@ -76,6 +77,14 @@ The names and speech fields are filled only with **Detect Speakers** on. Example
   }
 }
 ```
+
+#### Which window is the meeting
+
+Teams keeps its main window (chat, calendar…) open beside the meeting. One rule, in `meeting_window.rs`, tells them apart by their titles, and the recording title, the end of the recording and the speaker detector all use it:
+
+- A title that starts with a tab name in English, Portuguese or Spanish, like `Chat | …`, is the main window.
+- When in doubt, for example with two windows that could be a meeting, the title is left out and the recording ends by the audio, up to about 20 seconds after the call.
+- Only closing the meeting window itself ends the recording early, and only if no other window could be the meeting. Closing the main window, minimising the meeting or switching to the compact view does not.
 
 #### How speech is detected
 
@@ -130,7 +139,7 @@ The app is ad-hoc signed and not notarized, so macOS blocks the first launch. Op
 |---|---|---|
 | Microphone | Yes | Recording your voice (`self` stream) |
 | Screen & System Audio Recording | Yes | Capturing the meeting audio (`others` stream) and reading meeting window titles |
-| Accessibility | No | Only the speaker detector, which reads the names on Teams participant tiles. It is off by default and asked for only when you turn on **Detect Speakers**. Without it, detection, recording and transcription still work, but `participants` and `speaker_timeline` stay empty |
+| Accessibility | No | Only the speaker detector, which reads the names on Teams participant tiles. It is off by default and asked for only when you turn on **Detect Speakers**. Without it, detection, recording and transcription still work, but `participants` and `speaker_timeline` stay empty. After an update, macOS may keep an old permission that no longer works: remove **Huddle Bridge** from the Accessibility list and allow it again |
 
 Microphone and Screen Recording may be asked again after each update, because ad-hoc signed builds change identity.
 
@@ -225,7 +234,7 @@ Full guides: [Go](docs/go.md) · [Python](docs/python.md) · [Node.js](docs/node
 
 1. **Detection** — polls CoreAudio every 300 ms to find processes with active mic input matching known meeting apps (Teams, Zoom, Google Meet, browser-based). A 2-second sustain window avoids false positives.
 
-2. **Window watcher** (macOS) — once a meeting is detected, monitors the meeting window via CoreGraphics. Fires `MeetingEnded` immediately when the window closes rather than waiting for the mic to go quiet.
+2. **Window watcher** (macOS) — once a meeting is detected, finds the meeting window by its title and follows it. Fires `MeetingEnded` a few seconds after that window closes rather than waiting for the mic to go quiet.
 
 3. **Recording** — uses a system audio tap (`CATapDescription`, macOS 14.2+) mixed with mic capture. Outputs a mono 16-bit PCM WAV file.
 
@@ -248,7 +257,7 @@ Events fire in this order for a recorded meeting:
 PermissionStatus × N       per-permission status on start()
 PermissionsGranted         all required permissions OK
 MeetingDetected            meeting mic sustained for 2 s
-MeetingUpdated             window title identified (app + title)
+MeetingUpdated             meeting window title found or changed (app + title)
 RecordingStarted           audio capture began
 MeetingEnded               meeting stopped
 RecordingEnded             capture stopped, WAV being written

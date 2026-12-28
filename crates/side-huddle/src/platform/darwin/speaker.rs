@@ -28,6 +28,7 @@ use core_foundation_sys::number::{CFNumberGetValue, CFNumberRef, kCFNumberFloat6
 use core_foundation_sys::string::{CFStringGetCString, CFStringRef, kCFStringEncodingUTF8};
 use core_graphics::geometry::CGRect;
 
+use crate::meeting_window::{self, Kind};
 use crate::speaking::{self, Frame, SpeakerTracker, TileRect};
 
 // ── CoreGraphics raw bindings ─────────────────────────────────────────────────
@@ -110,7 +111,16 @@ fn strip_ax_state_suffixes(s: &str) -> String {
     s[..end].trim().to_owned()
 }
 
-fn ax_find_tiles(pid: i32) -> Vec<Tile> {
+/// True when macOS lets this app use the Accessibility API.
+fn ax_trusted() -> bool {
+    #[link(name = "ApplicationServices", kind = "framework")]
+    extern "C" { fn AXIsProcessTrusted() -> bool; }
+    unsafe { AXIsProcessTrusted() }
+}
+
+/// Participant tiles in the windows of process `pid`, and how many elements
+/// were visited.
+fn ax_find_tiles(pid: i32) -> (Vec<Tile>, usize) {
     type AXUIElementRef = *mut c_void;
     type AXValueRef     = *mut c_void;
 
@@ -165,9 +175,12 @@ fn ax_find_tiles(pid: i32) -> Vec<Tile> {
         if !arr.is_null() { CFRelease(arr as CFTypeRef); }
         r
     }
-    unsafe fn recurse(el: AXUIElementRef, depth: usize, out: &mut Vec<Tile>) {
+    unsafe fn recurse(el: AXUIElementRef, depth: usize, out: &mut Vec<Tile>, visited: &mut usize) {
+        *visited += 1;
         if depth >= 40 { return; }
-        if ax_str(el, "AXRole").as_deref() == Some("AXMenuItem") {
+        let role = ax_str(el, "AXRole").unwrap_or_default();
+        if role == "AXMenuBar" { return; } // the app's own menus
+        if role == "AXMenuItem" {
             let raw = ax_str(el, "AXTitle").filter(|s| !s.is_empty())
                 .or_else(|| ax_str(el, "AXDescription")).unwrap_or_default();
             let name = find_name_text(el, 0).or_else(|| {
@@ -185,88 +198,81 @@ fn ax_find_tiles(pid: i32) -> Vec<Tile> {
             return;
         }
         let (arr, kids) = ax_kids(el);
-        for kid in kids { recurse(kid, depth+1, out); }
+        for kid in kids { recurse(kid, depth+1, out, visited); }
         if !arr.is_null() { CFRelease(arr as CFTypeRef); }
     }
 
-    let mut tiles = Vec::new();
+    let (mut tiles, mut visited) = (Vec::new(), 0);
     unsafe {
         let app = AXUIElementCreateApplication(pid);
         if !app.is_null() {
             use core_foundation_sys::number::kCFBooleanTrue;
             let attr = CFString::new("AXEnhancedUserInterface");
             AXUIElementSetAttributeValue(app, attr.as_concrete_TypeRef(), kCFBooleanTrue as CFTypeRef);
-            recurse(app, 0, &mut tiles);
+            recurse(app, 0, &mut tiles, &mut visited);
             CFRelease(app as CFTypeRef);
         }
     }
-    tiles
+    (tiles, visited)
 }
 
 // ── Window discovery ──────────────────────────────────────────────────────────
 
-/// Returns ALL eligible meeting windows for `owner`, sorted largest-first.
-///
-/// Teams shows two windows during an active call: the main meeting window
-/// (large, all participant tiles visible) and a compact "mini" overlay window
-/// that floats when the main window is out of focus (small, shows only the
-/// current speaker). Both need to be examined so tiles in either window can
-/// trigger speaker detection.
-fn find_meeting_windows(owner: &str) -> Vec<(u32, f64, f64, f64, f64)> {
+struct MeetingWindow { id: u32, pid: i32, x: f64, y: f64, w: f64, h: f64 }
+
+impl MeetingWindow {
+    fn holds(&self, t: &Tile) -> bool {
+        let (cx, cy) = (t.x + t.w / 2.0, t.y + t.h / 2.0);
+        cx >= self.x && cx < self.x + self.w && cy >= self.y && cy < self.y + self.h
+    }
+}
+
+/// Windows of `app` where participants can show up, largest first: the meeting
+/// itself and the compact view Teams floats while the meeting is out of sight.
+/// `crate::meeting_window` tells them from the main window.  When only the
+/// main window is recognised, the largest window is returned, in case the
+/// meeting is inside it.
+fn find_meeting_windows(app: &str) -> Vec<MeetingWindow> {
     use core_graphics::window::{CGWindowListCopyWindowInfo, kCGNullWindowID, kCGWindowListOptionAll};
 
-    let skip = ["Calendar","Chat","Activity","Calls","OneDrive","Teams NRC",
-                "Microsoft Teams\0","Viva","Engage","Copilot"];
-
+    let owner = super::window::cg_window_owner(app).to_lowercase();
     let list = unsafe { CGWindowListCopyWindowInfo(kCGWindowListOptionAll, kCGNullWindowID) };
     if list.is_null() { return vec![]; }
     let n = unsafe { CFArrayGetCount(list as _) };
 
-    let mut meeting_wins: Vec<(u32,f64,f64,f64,f64)> = Vec::new();
-    let mut fallback: Option<(f64,u32,f64,f64,f64,f64)> = None;
-
+    let (mut meeting, mut other) = (Vec::new(), Vec::new());
     for i in 0..n {
         let item = unsafe { CFArrayGetValueAtIndex(list as _, i) } as CFDictionaryRef;
         if item.is_null() { continue; }
         // Allow layer 0 (normal) and small positive layers (floating panels / compact overlay)
-        let layer = cg_i32(item,"kCGWindowLayer");
-        if layer < 0 || layer > 3 { continue; }
-        let win_owner = cg_str(item,"kCGWindowOwnerName").unwrap_or_default();
-        if !win_owner.to_lowercase().contains(&owner.to_lowercase()) { continue; }
+        if !(0..=3).contains(&cg_i32(item,"kCGWindowLayer")) { continue; }
+        if !cg_str(item,"kCGWindowOwnerName").unwrap_or_default().to_lowercase().contains(&owner) { continue; }
         let id = cg_i32(item,"kCGWindowNumber") as u32;
         if id == 0 { continue; }
         let bd_key = CFString::new("kCGWindowBounds");
-        let bd_val = unsafe { CFDictionaryGetValue(item, bd_key.as_concrete_TypeRef() as *const c_void) };
-        if bd_val.is_null() { continue; }
-        let bd = bd_val as CFDictionaryRef;
-        let (x,y,w,h) = (cg_f64(bd,"X"),cg_f64(bd,"Y"),cg_f64(bd,"Width"),cg_f64(bd,"Height"));
-        // Slightly relaxed height threshold (150) to catch compact overlay windows
-        if w < 200.0 || h < 150.0 { continue; }
+        let bd = unsafe { CFDictionaryGetValue(item, bd_key.as_concrete_TypeRef() as *const c_void) } as CFDictionaryRef;
+        if bd.is_null() { continue; }
+        let win = MeetingWindow {
+            id, pid: cg_i32(item,"kCGWindowOwnerPID"),
+            x: cg_f64(bd,"X"), y: cg_f64(bd,"Y"), w: cg_f64(bd,"Width"), h: cg_f64(bd,"Height"),
+        };
+        // Low enough for the compact view
+        if win.w < 200.0 || win.h < 150.0 { continue; }
+        let Some(img) = capture_window_cg(id) else { continue };
+        unsafe { CGImageRelease(img); }
         let title = cg_str(item,"kCGWindowName").unwrap_or_default();
-        let is_meeting = !title.is_empty()
-            && !skip.iter().any(|s| title.starts_with(s))
-            && title != "Microsoft Teams";
-        if let Some(img) = capture_window_cg(id) {
-            unsafe { CGImageRelease(img); }
-            if is_meeting {
-                meeting_wins.push((id,x,y,w,h));  // collect ALL meeting windows
-            }
-            let area = w*h;
-            if fallback.as_ref().map_or(true,|(a,_,_,_,_,_)| area>*a) {
-                fallback = Some((area,id,x,y,w,h));
-            }
-        }
+        if meeting_window::classify(app, &title) == Kind::NotMeeting { other.push(win) } else { meeting.push(win) }
     }
     unsafe { CFRelease(list as CFTypeRef); }
 
-    if !meeting_wins.is_empty() {
-        // Sort largest first — main window leads, mini overlay follows
-        meeting_wins.sort_by(|a, b|
-            (b.3*b.4).partial_cmp(&(a.3*a.4)).unwrap_or(std::cmp::Ordering::Equal));
-        meeting_wins
-    } else {
-        fallback.map(|(_,id,x,y,w,h)| vec![(id,x,y,w,h)]).unwrap_or_default()
+    let largest_first = |v: &mut Vec<MeetingWindow>| v.sort_by(|a, b| (b.w * b.h).total_cmp(&(a.w * a.h)));
+    if meeting.is_empty() {
+        largest_first(&mut other);
+        other.truncate(1);
+        return other;
     }
+    largest_first(&mut meeting);
+    meeting
 }
 
 fn cg_i32(d: CFDictionaryRef, k: &str) -> i32 {
@@ -307,37 +313,46 @@ struct Observation {
 ///
 /// Each AX tile is matched to whichever window's screen-bounds contain its
 /// centre point, and judged only by its own pixels.
-fn observe(app: &str, pid: u32) -> (Instant, Option<Observation>) {
-    let owner = super::window::cg_window_owner(app);
-    let windows = find_meeting_windows(&owner);
-    if windows.is_empty() { return (Instant::now(), None); }
-
-    let tiles = ax_find_tiles(pid as i32);
-    let at = Instant::now();
+///
+/// The tiles are looked up in the process that owns the windows.  The one using
+/// the microphone, which is how the meeting was noticed, can be a helper
+/// process with no windows at all.
+fn observe(app: &str) -> (Instant, Option<Observation>) {
     let debug = std::env::var_os("HUDDLE_SPEAKER_DEBUG").is_some();
+    let windows = find_meeting_windows(app);
+    let mut pids: Vec<i32> = windows.iter().map(|w| w.pid).collect();
+    pids.sort_unstable();
+    pids.dedup();
+    let (mut tiles, mut visited) = (Vec::new(), 0);
+    for pid in pids {
+        let (t, v) = ax_find_tiles(pid);
+        tiles.extend(t);
+        visited += v;
+    }
+    let at = Instant::now();
+    if debug {
+        eprintln!("speaker-debug look: accessibility {} windows {} elements {visited} tiles {}",
+                  ax_trusted(), windows.len(), tiles.len());
+    }
     let mut seen = Observation { visible: BTreeSet::new(), speaking: BTreeSet::new() };
 
-    for (i, &(id, wx, wy, ww, wh)) in windows.iter().enumerate() {
-        let holds = |w: &(u32, f64, f64, f64, f64), t: &Tile| {
-            let (cx, cy) = (t.x + t.w / 2.0, t.y + t.h / 2.0);
-            cx >= w.1 && cx < w.1 + w.3 && cy >= w.2 && cy < w.2 + w.4
-        };
+    for (i, win) in windows.iter().enumerate() {
         // The first (largest) window that contains the tile owns it.
         let mine: Vec<&Tile> = tiles.iter()
-            .filter(|t| windows.iter().position(|w| holds(w, t)) == Some(i))
+            .filter(|t| windows.iter().position(|w| w.holds(t)) == Some(i))
             .collect();
         if mine.is_empty() { continue; }
 
-        let Some(img) = capture_window_cg(id) else { continue };
+        let Some(img) = capture_window_cg(win.id) else { continue };
         let rgba = cg_image_to_rgba(img);
         unsafe { CGImageRelease(img); }
         let Some((px, w, h)) = rgba else { continue };
-        let (sx, sy) = (w as f64 / ww, h as f64 / wh);
+        let (sx, sy) = (w as f64 / win.w, h as f64 / win.h);
         let frame = Frame { px: &px, w, h };
 
         for (n, t) in mine.into_iter().enumerate() {
             let rect = TileRect {
-                x: (t.x - wx) * sx, y: (t.y - wy) * sy, w: t.w * sx, h: t.h * sy, scale: sx,
+                x: (t.x - win.x) * sx, y: (t.y - win.y) * sy, w: t.w * sx, h: t.h * sy, scale: sx,
             };
             let ring = speaking::ring_in(&frame, &rect);
             let on = t.state.unwrap_or(ring.is_some());
@@ -366,7 +381,6 @@ pub(crate) struct SpeakerWatcher {
 impl SpeakerWatcher {
     pub(crate) fn start(
         app: String,
-        pid: u32,
         on_change: impl Fn(Instant, Vec<String>) + Send + 'static,
     ) -> Self {
         let (stop_tx, stop_rx) = sync_channel::<()>(1);
@@ -379,11 +393,11 @@ impl SpeakerWatcher {
                     Ok(()) | Err(RecvTimeoutError::Disconnected) => break,
                     Err(RecvTimeoutError::Timeout) => {}
                 }
-                let (at, seen) = std::panic::catch_unwind(|| observe(&app, pid))
+                let (at, seen) = std::panic::catch_unwind(|| observe(&app))
                     .unwrap_or_else(|_| (Instant::now(), None));
                 // A look can outlast the meeting; it must not leak into the next.
                 if stopped2.load(Ordering::SeqCst) { break; }
-                speaking::stats_frame(at, seen.as_ref().map(|o| &o.visible));
+                speaking::stats_frame(at, seen.as_ref().map(|o| &o.visible), ax_trusted());
                 if let Some((t, speakers)) = tracker.push(at, seen.map(|o| o.speaking)) {
                     on_change(t, speakers);
                 }

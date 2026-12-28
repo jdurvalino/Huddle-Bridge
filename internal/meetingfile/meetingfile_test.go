@@ -26,7 +26,7 @@ func sample(changes []Change) Input {
 		RecordedBy: "Carla Exemplo",
 		Visible:    []string{"Bruno Exemplo", "Ana Exemplo", "Davi Exemplo"},
 		Changes:    changes,
-		Detection:  Detection{Frames: 50, FramesWithoutTiles: 2, Interval: 200 * ms},
+		Detection:  Detection{Frames: 50, FramesWithoutTiles: 2, Interval: 200 * ms, Accessibility: true},
 	}
 }
 

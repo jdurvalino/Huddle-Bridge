@@ -131,6 +131,7 @@ package sidehuddle
     	SpeakerFrames             int           // times the window was examined; 0 = detection off
     	SpeakerFramesWithoutTiles int           // of those, no participant tile was readable
     	SpeakerInterval           time.Duration // average time between two examinations
+    	SpeakerAccessibility      bool          // macOS allowed the Accessibility API
     	VisibleParticipants       []string      // names on the participant tiles
     }
 
@@ -203,6 +204,7 @@ package sidehuddle
     			SpeakerFrames:             int(r.speaker_frames),
     			SpeakerFramesWithoutTiles: int(r.speaker_frames_without_tiles),
     			SpeakerInterval:           time.Duration(r.speaker_interval_ms) * time.Millisecond,
+    			SpeakerAccessibility:      r.speaker_accessibility != 0,
     		}
     		if r.visible_participants != nil {
     			if raw := C.GoString(r.visible_participants); raw != "" {
