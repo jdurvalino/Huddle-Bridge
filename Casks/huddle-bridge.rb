@@ -1,6 +1,6 @@
 cask "huddle-bridge" do
-  version "0.4.0"
-  sha256 "121617bfbe51a56cb6b6f9fa52a21fc1b63650ea076400f26e85fa2fd86e08be"
+  version "0.4.1"
+  sha256 "caeb3f7979c5e3c25c3972da5e5702a18179b367db6de7dbc1d7cfdb78abd94f"
 
   url "https://github.com/jdurvalino/Huddle-Bridge/releases/download/v#{version}/HuddleBridge-#{version}.dmg"
   name "Huddle Bridge"
