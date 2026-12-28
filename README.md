@@ -102,8 +102,11 @@ Requires macOS 14.2 or later on Apple Silicon.
 
 ```bash
 brew tap jdurvalino/huddle-bridge https://github.com/jdurvalino/Huddle-Bridge
+brew trust --cask jdurvalino/huddle-bridge/huddle-bridge
 brew install --cask huddle-bridge
 ```
+
+Homebrew 6 refuses casks from outside its official taps until you trust them; `brew trust` does that for this cask only. If Huddle Bridge was installed from the DMG before, add `--force` to the install command to replace it.
 
 Update with `brew upgrade --cask huddle-bridge`. The cask lives in `Casks/huddle-bridge.rb` in this repository.
 
