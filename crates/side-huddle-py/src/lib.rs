@@ -53,7 +53,7 @@ fn event_to_py(py: Python<'_>, event: &Event) -> PyResult<PyObject> {
             d.set_item("app", app.as_str())?;
             d.set_item("title", title.as_str())?;
         }
-        Event::RecordingReady { mixed_path, others_path, self_path, app } => {
+        Event::RecordingReady { mixed_path, others_path, self_path, app, .. } => {
             d.set_item("app", app.as_str())?;
             d.set_item("mixed_path",  mixed_path.to_str().unwrap_or(""))?;
             d.set_item("others_path", others_path.to_str().unwrap_or(""))?;
@@ -69,7 +69,7 @@ fn event_to_py(py: Python<'_>, event: &Event) -> PyResult<PyObject> {
         Event::Error { message } => {
             d.set_item("message", message.as_str())?;
         }
-        Event::SpeakerChanged { speakers, app } => {
+        Event::SpeakerChanged { speakers, app, .. } => {
             d.set_item("app", app.as_str())?;
             d.set_item("speakers", speakers.iter().map(|s| s.as_str()).collect::<Vec<_>>())?;
         }

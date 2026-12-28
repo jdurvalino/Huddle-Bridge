@@ -60,6 +60,27 @@
         SH_CAPTURE_VIDEO = 1,
     } SHCaptureKind;
 
+    /* ── Recording info ───────────────────────────────────────────────────────── */
+
+    /**
+     * Timing of a finished recording and what speaker detection saw.
+     * Times are milliseconds since the Unix epoch; 0 = the stream is empty.
+     * Each WAV begins at its own first sample.
+     */
+    typedef struct SHRecordingInfo {
+        int64_t  others_started_ms;   /**< First sample of the others WAV */
+        int64_t  others_ended_ms;     /**< Just after its last sample     */
+        int64_t  others_duration_ms;  /**< Length of the WAV              */
+        int64_t  self_started_ms;     /**< Same, for the self WAV         */
+        int64_t  self_ended_ms;
+        int64_t  self_duration_ms;
+
+        uint32_t speaker_frames;               /**< Times the window was examined; 0 = detection off */
+        uint32_t speaker_frames_without_tiles; /**< Of those, times no participant tile was readable */
+        uint32_t speaker_interval_ms;          /**< Average time between two examinations            */
+        const char* visible_participants;      /**< Tab-separated names on the participant tiles     */
+    } SHRecordingInfo;
+
     /* ── Event struct ─────────────────────────────────────────────────────────── */
 
     /**
@@ -87,6 +108,13 @@
         /* SH_CAPTURE_STATUS fields */
         SHCaptureKind capture_kind;
         int           capturing;   /**< 1 = capturing, 0 = interrupted */
+
+        /** SH_SPEAKER_CHANGED: position in the others WAV in ms (0 when the change
+         *  came before the first sample).  -1 when nothing is being recorded. */
+        int64_t       audio_offset_ms;
+
+        /** SH_RECORDING_READY fields */
+        SHRecordingInfo recording;
     } SHEvent;
 
     /* ── Callback ─────────────────────────────────────────────────────────────── */

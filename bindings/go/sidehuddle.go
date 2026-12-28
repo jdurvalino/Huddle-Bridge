@@ -46,6 +46,7 @@ package sidehuddle
     	"strings"
     	"sync"
     	"sync/atomic"
+    	"time"
     	"unsafe"
     )
 
@@ -111,7 +112,36 @@ package sidehuddle
     	PermStatus  PermStatus
     	CaptureKind CaptureKind
     	Capturing   bool
+
+    	// SpeakerChanged — position in the others WAV, negative when nothing is
+    	// being recorded. A change before the first sample is at 0.
+    	AudioOffset time.Duration
+    	// RecordingReady — when each stream started and what speaker detection saw.
+    	Recording RecordingInfo
     }
+
+    // RecordingInfo holds the timing of a finished recording. The streams start a
+    // moment apart, and each WAV begins at its own first sample.
+    type RecordingInfo struct {
+    	OthersStarted, OthersEnded time.Time // zero = empty stream
+    	OthersDuration             time.Duration
+    	SelfStarted, SelfEnded     time.Time
+    	SelfDuration               time.Duration
+
+    	SpeakerFrames             int           // times the window was examined; 0 = detection off
+    	SpeakerFramesWithoutTiles int           // of those, no participant tile was readable
+    	SpeakerInterval           time.Duration // average time between two examinations
+    	VisibleParticipants       []string      // names on the participant tiles
+    }
+
+    func unixMilli(ms C.int64_t) time.Time {
+    	if ms == 0 {
+    		return time.Time{}
+    	}
+    	return time.UnixMilli(int64(ms))
+    }
+
+    func millis(ms C.int64_t) time.Duration { return time.Duration(ms) * time.Millisecond }
 
     // ── Callback registry ─────────────────────────────────────────────────────────
     // cgo cannot pass Go closures to C directly.  We keep them in a map, pass the
@@ -160,6 +190,26 @@ package sidehuddle
     	e.PermStatus  = PermStatus(ev.perm_status)
     	e.CaptureKind = CaptureKind(ev.capture_kind)
     	e.Capturing   = ev.capturing != 0
+    	e.AudioOffset = millis(ev.audio_offset_ms)
+    	if e.Kind == RecordingReady {
+    		r := &ev.recording
+    		e.Recording = RecordingInfo{
+    			OthersStarted:             unixMilli(r.others_started_ms),
+    			OthersEnded:               unixMilli(r.others_ended_ms),
+    			OthersDuration:            millis(r.others_duration_ms),
+    			SelfStarted:               unixMilli(r.self_started_ms),
+    			SelfEnded:                 unixMilli(r.self_ended_ms),
+    			SelfDuration:              millis(r.self_duration_ms),
+    			SpeakerFrames:             int(r.speaker_frames),
+    			SpeakerFramesWithoutTiles: int(r.speaker_frames_without_tiles),
+    			SpeakerInterval:           time.Duration(r.speaker_interval_ms) * time.Millisecond,
+    		}
+    		if r.visible_participants != nil {
+    			if raw := C.GoString(r.visible_participants); raw != "" {
+    				e.Recording.VisibleParticipants = strings.Split(raw, "\t")
+    			}
+    		}
+    	}
     	return e
     }
 

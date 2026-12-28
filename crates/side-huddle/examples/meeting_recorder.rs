@@ -643,7 +643,7 @@ fn main() {
                 stop_ev.store(false, std::sync::atomic::Ordering::Relaxed);
             }
 
-            Event::RecordingReady { mixed_path, others_path, self_path, app } => {
+            Event::RecordingReady { mixed_path, others_path, self_path, app, .. } => {
                 let g = state_rdy.lock().unwrap();
                 if let Some(session) = g.as_ref() {
                     process_recording(mixed_path, others_path, self_path, &session.timeline, app);

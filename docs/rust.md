@@ -121,10 +121,10 @@ pub enum Event { ... }
 | `MeetingEnded` | `app` | Meeting stopped (window closed or mic went silent) |
 | `RecordingStarted` | `app` | Audio capture began |
 | `RecordingEnded` | `app` | Capture stopped; WAV is being written |
-| `RecordingReady` | `mixed_path`, `others_path`, `self_path`, `app` | Three WAV files written to disk |
+| `RecordingReady` | `mixed_path`, `others_path`, `self_path`, `app`, `timing`, `speaker_detection` | Three WAV files written to disk |
 | `CaptureStatus` | `kind`, `capturing` | An audio or video capture stream was interrupted or resumed |
 | `Error` | `message` | Something went wrong (e.g. audio tap failed to start) |
-| `SpeakerChanged` | `speakers`, `app` | The set of visually detected speaking participants changed. macOS only |
+| `SpeakerChanged` | `speakers`, `app`, `audio_offset` | The set of visually detected speaking participants changed. macOS only |
 
 #### Field types
 
@@ -141,7 +141,10 @@ pub enum Event { ... }
 | `status` | `PermissionGranted` | `PermissionStatus` |
 | `kind` | `CaptureKind` | `CaptureStatus` |
 | `capturing` | `bool` | `CaptureStatus` — `true` = active, `false` = interrupted |
-| `speakers` | `Vec<String>` | `SpeakerChanged` — empty vec means silence / no speaker ring detected |
+| `timing` | `RecordingTiming` | `RecordingReady` — wall-clock start and end, and length, of the `others` and `mic` streams |
+| `speaker_detection` | `SpeakerDetectionStats` | `RecordingReady` — how often the window was examined and which names were on the tiles |
+| `speakers` | `Vec<String>` | `SpeakerChanged` — empty vec means silence / no speaking ring detected |
+| `audio_offset` | `Option<Duration>` | `SpeakerChanged` — position in the `others` WAV; `None` when nothing is being recorded |
 
 ---
 
@@ -284,7 +287,7 @@ fn main() -> side_huddle::Result<()> {
         Event::RecordingEnded { app } => {
             println!("recording ended: {app}");
         }
-        Event::RecordingReady { mixed_path, others_path, self_path, app } => {
+        Event::RecordingReady { mixed_path, others_path, self_path, app, .. } => {
             println!("WAV files ready ({app}):");
             println!("  mixed:  {}", mixed_path.display());
             println!("  others: {}", others_path.display());
@@ -300,7 +303,7 @@ fn main() -> side_huddle::Result<()> {
         Event::Error { message } => {
             eprintln!("error: {message}");
         }
-        Event::SpeakerChanged { speakers, app } => {
+        Event::SpeakerChanged { speakers, app, .. } => {
             if speakers.is_empty() {
                 println!("{app}: silence");
             } else {

@@ -7,7 +7,7 @@ use std::ffi::c_void;
 use std::ptr::NonNull;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 use std::thread;
 
 // AnyThread provides alloc() for ObjC classes
@@ -77,6 +77,7 @@ struct TapContext {
     stopping:         Arc<AtomicBool>,
     converter:        AudioConverterRef,   // null if no conversion needed
     target_rate:      f64,
+    source_rate:      f64,
     source_channels:  u32,
     source_bpf:       u32,   // bytes per frame of source
     // Pre-allocated conversion input staging (IOProc fills, converter reads)
@@ -142,11 +143,16 @@ unsafe extern "C-unwind" fn audio_io_proc(
     let src_buf = &bl.mBuffers[0];
     if src_buf.mData.is_null() || src_buf.mDataByteSize == 0 { return 0; }
 
+    // The buffer was just filled, so its first sample is one buffer old.
+    let now = Instant::now();
+    let frames = src_buf.mDataByteSize / ctx.source_bpf.max(1);
+    let at = now.checked_sub(Duration::from_secs_f64(frames as f64 / ctx.source_rate)).unwrap_or(now);
+
     if ctx.converter.is_null() {
         // No conversion needed — data is already PCM-16 mono at target rate.
         let n_frames = src_buf.mDataByteSize as usize / 2;
         let samples = std::slice::from_raw_parts(src_buf.mData as *const i16, n_frames);
-        let chunk = AudioChunk { pcm: samples.to_vec() };
+        let chunk = AudioChunk { pcm: samples.to_vec(), at };
         let _ = ctx.tx.try_send(chunk); // drop if full — never block on audio thread
         return 0;
     }
@@ -187,7 +193,7 @@ unsafe extern "C-unwind" fn audio_io_proc(
 
     if status == 0 && actual > 0 {
         out_buf.truncate(actual as usize);
-        let chunk = AudioChunk { pcm: out_buf };
+        let chunk = AudioChunk { pcm: out_buf, at };
         let _ = ctx.tx.try_send(chunk);
     }
 
@@ -408,6 +414,7 @@ pub(crate) fn start(sample_rate: u32, _chunk_ms: u32) -> Result<Recording> {
         stopping: Arc::clone(&stopping),
         converter,
         target_rate:      sample_rate as f64,
+        source_rate,
         source_channels,
         source_bpf,
         conv_input_ptr:   std::ptr::null_mut(),

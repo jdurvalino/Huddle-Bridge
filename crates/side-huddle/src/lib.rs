@@ -18,13 +18,16 @@
     //! ```
 
     mod apps;
+    mod clock;
     mod ffi;
     mod mix;
     mod monitor;
     mod platform;
     mod recorder;
+    mod speaking;
 
     pub use recorder::MeetingListener;
+    pub use speaking::SpeakerDetectionStats;
 
     /// Turns live speaker detection on or off (macOS; on by default).
     ///
@@ -124,6 +127,10 @@
                 /// Microphone only (local user)
                 self_path:   std::path::PathBuf,
                 app:         String,
+                /// When each stream really started, and how long it is
+                timing:      RecordingTiming,
+                /// How speaker detection did during the recording
+                speaker_detection: SpeakerDetectionStats,
             },
 
         // ── Capture health ────────────────────────────────────────────────────
@@ -138,9 +145,16 @@
 
         // ── Speaker diarization
         /// The set of visually-detected speaking participants changed.
-        /// Empty \ means silence / no chromatic ring detected.
+        /// Empty means silence / no speaking ring detected.
+        /// `audio_offset` is the position in the `others` WAV of the recording in
+        /// progress (0 when the change came before the first sample); `None` when
+        /// nothing is being recorded.
         /// macOS only; never emitted on other platforms.
-        SpeakerChanged { speakers: Vec<String>, app: String },
+        SpeakerChanged {
+            speakers:     Vec<String>,
+            app:          String,
+            audio_offset: Option<std::time::Duration>,
+        },
     }
 
     // ── Supporting types ──────────────────────────────────────────────────────
@@ -176,6 +190,27 @@
         Video,
     }
 
+    /// Capture times of one recorded stream.
+    #[derive(Debug, Clone, Default)]
+    pub struct StreamTiming {
+        /// Wall-clock time of the first sample; `None` for an empty stream.
+        pub started_at: Option<std::time::SystemTime>,
+        /// Wall-clock time just after the last sample.
+        pub ended_at:   Option<std::time::SystemTime>,
+        /// Length of the WAV.
+        pub duration:   std::time::Duration,
+    }
+
+    /// Capture times of a recording.  The two streams start a moment apart,
+    /// and each WAV begins at its own first sample.
+    #[derive(Debug, Clone, Default)]
+    pub struct RecordingTiming {
+        /// System tap (`others_path`).
+        pub others: StreamTiming,
+        /// Microphone (`self_path`).
+        pub mic:    StreamTiming,
+    }
+
     // ── Internal detection types (monitor ↔ recorder only) ───────────────────
 
     #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -191,6 +226,8 @@
         pub(crate) pid:      u32,
         /// Speaker names — set when kind == SpeakerChanged.
         pub(crate) speakers: Vec<String>,
+        /// When the change was seen — set when kind == SpeakerChanged.
+        pub(crate) at:       Option<std::time::Instant>,
     }
 
     // ── Internal audio types ──────────────────────────────────────────────────
@@ -198,6 +235,8 @@
     #[derive(Debug, Clone)]
     pub(crate) struct AudioChunk {
         pub(crate) pcm: Vec<i16>,
+        /// Capture time of the first sample.
+        pub(crate) at:  std::time::Instant,
     }
 
     pub(crate) struct Recording {
