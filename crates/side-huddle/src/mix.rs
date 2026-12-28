@@ -52,7 +52,7 @@
                         let mixed = mix_pcm(&buf_a[..mix_len], &buf_b[..mix_len]);
                         buf_a.drain(..mix_len);
                         buf_b.drain(..mix_len);
-                        if tx.send(AudioChunk { pcm: mixed }).is_err() {
+                        if tx.send(AudioChunk { pcm: mixed, at: std::time::Instant::now() }).is_err() {
                             break;
                         }
                     } else {

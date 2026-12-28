@@ -19,13 +19,13 @@ import (
 	"os/user"
 	"path/filepath"
 	"regexp"
-	"sort"
 	"strconv"
 	"strings"
 	"syscall"
 	"time"
 
 	sh "github.com/kenotron-ms/side-huddle/bindings/go"
+	"github.com/kenotron-ms/side-huddle/internal/meetingfile"
 )
 
 // ── Preferences (set from the menu bar; NSUserDefaults on macOS) ─────────────
@@ -38,13 +38,6 @@ const (
 	// until the user turns it on from the menu.
 	prefDetectSpeakers = "SHDetectSpeakers"
 )
-
-// ── Speaker timeline ──────────────────────────────────────────────────────────
-
-type speakerEntry struct {
-	at       time.Time
-	speakers []string // empty = silence
-}
 
 // ── Main ──────────────────────────────────────────────────────────────────────
 
@@ -83,9 +76,16 @@ func runListener() {
 	listener.SetOutputDir(baseDir)
 	sh.SetSpeakerDetection(prefBool(prefDetectSpeakers))
 
-	var timeline []speakerEntry
+	var speech meetingfile.Collector
 	var recordingStarted time.Time
 	var meeting meetingState
+	// What belongs to the recording that just ended, frozen before its WAVs are
+	// written: a new meeting can start in the meantime.
+	var finished struct {
+		meeting          meetingState
+		changes          []meetingfile.Change
+		recordingStarted time.Time
+	}
 	var titleStop chan struct{} // closed when current recording ends
 
 	listener.On(func(e *sh.Event) {
@@ -104,17 +104,14 @@ func runListener() {
 		case sh.MeetingDetected:
 			fmt.Printf("🟢  meeting detected: %s\n", e.App)
 			app := e.App
-			meeting = meetingState{
-				started:          time.Now(),
-				app:              app,
-				participantsSeen: make(map[string]bool),
-			}
+			speech.Reset()
+			meeting = meetingState{started: time.Now(), app: app}
 			// Show the overlay and return immediately — blocking here would
 			// stall the Rust-side CGo event dispatch and prevent MeetingEnded
 			// from ever firing (recording would never stop).
 			// The goroutine waits for the user's tap (or 60s timeout) then
-			// starts recording.  recordingStarted is set when the user confirms
-			// so SpeakerChanged offsets reflect actual recording time.
+			// starts recording.  recordingStarted is when it was asked for; the
+			// audio starts a little later (see RecordingInfo).
 			go func() {
 				if prefBool(prefAutoRecord) {
 					fmt.Println("   auto-record is on.")
@@ -146,6 +143,7 @@ func runListener() {
 
 		case sh.RecordingStarted:
 			fmt.Println("⏺   recording…")
+			speech.Begin()
 			cocoaSetRecording(true, meeting.app, meeting.title)
 			// Start a window-title poller: the Rust core's MeetingUpdated
 			// emits only once and may grab a chrome title (Calendar tab).
@@ -157,20 +155,15 @@ func runListener() {
 			go pollMeetingTitle(meeting.app, &meeting, listener, titleStop)
 
 		case sh.SpeakerChanged:
-			entry := speakerEntry{at: time.Now(), speakers: e.Speakers}
-			timeline = append(timeline, entry)
-			offset := time.Since(recordingStarted).Round(time.Millisecond)
+			speech.Add(e.AudioOffset, e.Speakers)
+			at := "not recording"
+			if e.AudioOffset >= 0 {
+				at = fmtOffset(e.AudioOffset)
+			}
 			if len(e.Speakers) == 0 {
-				fmt.Printf("   🔇 [%s] silence\n", fmtOffset(offset))
+				fmt.Printf("   🔇 [%s] silence\n", at)
 			} else {
-				fmt.Printf("   🎤 [%s] %s\n", fmtOffset(offset), strings.Join(e.Speakers, " + "))
-				// Track unique remote-speaker names for 1:1 detection later.
-				if meeting.participantsSeen == nil {
-					meeting.participantsSeen = make(map[string]bool)
-				}
-				for _, name := range e.Speakers {
-					meeting.participantsSeen[name] = true
-				}
+				fmt.Printf("   🎤 [%s] %s\n", at, strings.Join(e.Speakers, " + "))
 			}
 
 		case sh.MeetingEnded:
@@ -184,24 +177,33 @@ func runListener() {
 				close(titleStop)
 				titleStop = nil
 			}
+			finished.meeting = meeting
+			finished.changes = speech.Take()
+			finished.recordingStarted = recordingStarted
 
 		case sh.RecordingReady:
+			meeting, recordingStarted := finished.meeting, finished.recordingStarted
 			organized := organizeRecording(e, meeting, baseDir)
 			cocoaSetRecording(false, "", "") // defensive — already cleared on RecordingEnded
 			fmt.Printf("💾  saved:\n")
 			fmt.Printf("    mixed  → %s\n", organized.Path)
 			fmt.Printf("    others → %s\n", organized.OthersPath)
 			fmt.Printf("    self   → %s\n\n", organized.SelfPath)
-			printTimeline(timeline, recordingStarted)
+			file := meetingFile(organized, meeting, finished.changes, recordingStarted)
+			turns := file.SpeechTurns()
+			meeting.participantsSeen = make(map[string]bool)
+			for _, name := range meetingfile.Names(turns) {
+				meeting.participantsSeen[name] = true
+			}
+			printTurns(turns, e.Recording)
 			durationSec := int(time.Since(recordingStarted).Seconds())
 			// meeting.json is written last so watchers (e.g. a pipeline that
 			// picks up the WAVs) can treat its presence as "recording complete".
-			if err := writeMeetingJSON(organized, meeting, timeline, recordingStarted, time.Now()); err != nil {
+			if err := meetingfile.Write(filepath.Dir(organized.Path), file); err != nil {
 				fmt.Fprintf(os.Stderr, "⚠️   meeting.json: %v\n", err)
 			}
 			if !prefBool(prefTranscribe) {
 				overlayRecordingSavedNoTranscribe(durationSec)
-				timeline = timeline[:0]
 				return
 			}
 			overlayRecordingSaved(durationSec)
@@ -210,17 +212,14 @@ func runListener() {
 			// meeting's data here.
 			capturedOrganized := organized
 			capturedMeeting := meeting
-			capturedTimeline := append([]speakerEntry(nil), timeline...)
-			capturedRecStart := recordingStarted
 			go func() {
 				choice := waitOverlayPost()
 				if choice == "transcribe" {
 					overlayTranscribing()
-					offerTranscription(&sh.Event{Path: capturedOrganized.Path, OthersPath: capturedOrganized.OthersPath, SelfPath: capturedOrganized.SelfPath}, capturedMeeting, capturedTimeline, capturedRecStart)
+					offerTranscription(&sh.Event{Path: capturedOrganized.Path, OthersPath: capturedOrganized.OthersPath, SelfPath: capturedOrganized.SelfPath}, capturedMeeting, turns)
 					shOverlayHide()
 				}
 			}()
-			timeline = timeline[:0] // reset for the next meeting
 
 		case sh.CaptureStatus:
 			if !e.Capturing {
@@ -256,25 +255,21 @@ func runListener() {
 	}
 }
 
-// ── Timeline display ──────────────────────────────────────────────────────────
+// ── Speech display ────────────────────────────────────────────────────────────
 
-func printTimeline(tl []speakerEntry, start time.Time) {
-	if len(tl) == 0 {
-		fmt.Println("(no speaker detections recorded)")
+func printTurns(turns []meetingfile.Turn, info sh.RecordingInfo) {
+	switch {
+	case info.SpeakerFrames == 0:
+		fmt.Println("(speaker detection is off)")
+		return
+	case len(turns) == 0:
+		fmt.Printf("(nobody seen speaking; participant tiles were readable in %d of %d looks)\n",
+			info.SpeakerFrames-info.SpeakerFramesWithoutTiles, info.SpeakerFrames)
 		return
 	}
-	fmt.Println("── Speaker timeline ─────────────────────────────────────")
-	last := ""
-	for _, e := range tl {
-		offset := e.at.Sub(start)
-		who := "silence"
-		if len(e.speakers) > 0 {
-			who = strings.Join(e.speakers, " + ")
-		}
-		if who != last {
-			fmt.Printf("  [%s] %s\n", fmtOffset(offset), who)
-			last = who
-		}
+	fmt.Println("── Who spoke ────────────────────────────────────────────")
+	for _, t := range turns {
+		fmt.Printf("  [%s – %s] %s\n", fmtOffset(t.Start), fmtOffset(t.End), t.Name)
 	}
 	fmt.Println("─────────────────────────────────────────────────────────")
 	fmt.Println()
@@ -322,7 +317,7 @@ type transcriptResult struct {
 	err      error
 }
 
-func offerTranscription(ev *sh.Event, m meetingState, timeline []speakerEntry, recStart time.Time) {
+func offerTranscription(ev *sh.Event, m meetingState, turns []meetingfile.Turn) {
 	if _, err := exec.LookPath("whisper-cli"); err != nil {
 		fmt.Println("(install whisper-cpp to enable local transcription: brew install whisper-cpp)")
 		return
@@ -438,8 +433,8 @@ func offerTranscription(ev *sh.Event, m meetingState, timeline []speakerEntry, r
 				speaker = " <" + otherName + ">"
 			case one2one && label == "self":
 				speaker = " <" + myName + ">"
-			case label == "mixed" && len(timeline) > 0:
-				if sp := speakerAt(timeline, recStart, s.Start, s.End); sp != "" {
+			case label == "mixed":
+				if sp := meetingfile.SpeakerAt(turns, s.Start, s.End); sp != "" {
 					speaker = " <" + sp + ">"
 				}
 			case label == "self":
@@ -491,31 +486,6 @@ func writeMerged1on1Transcript(ev *sh.Event, results map[string][]segment,
 	mergedPath := filepath.Join(folder, "conversation.txt")
 	_ = os.WriteFile(mergedPath, []byte(sb.String()), 0644)
 	fmt.Printf("\u2705  1:1 merged \u2192 %s\n", mergedPath)
-}
-
-// speakerAt finds the most active speaker during [segStart, segEnd] seconds
-// from the recording timeline.
-func speakerAt(tl []speakerEntry, recStart time.Time, segStart, segEnd float64) string {
-	mid := recStart.Add(time.Duration((segStart+segEnd)/2 * float64(time.Second)))
-	window := time.Duration((segEnd-segStart)/2*float64(time.Second)) + 500*time.Millisecond
-
-	// Count how often each name appears in the window around the midpoint
-	counts := map[string]int{}
-	for _, e := range tl {
-		if e.at.Before(mid.Add(-window)) || e.at.After(mid.Add(window)) {
-			continue
-		}
-		for _, name := range e.speakers {
-			counts[name]++
-		}
-	}
-	best, bestN := "", 0
-	for name, n := range counts {
-		if n > bestN {
-			best, bestN = name, n
-		}
-	}
-	return best
 }
 
 func fmtSecs(s float64) string {
@@ -691,7 +661,7 @@ type meetingState struct {
 	started          time.Time
 	app              string
 	title            string          // populated from MeetingUpdated / title poller
-	participantsSeen map[string]bool // unique remote-speaker names from SpeakerChanged
+	participantsSeen map[string]bool // names seen speaking during the recording
 }
 
 func mustOutputBaseDir() string {
@@ -941,86 +911,30 @@ func sanitizeName(s string) string {
 
 // ── meeting.json ─────────────────────────────────────────────────────────────
 
-type meetingJSONSpeakerTurn struct {
-	OffsetSec float64  `json:"offset_sec"`
-	Speakers  []string `json:"speakers"` // empty = silence
-}
-
-type meetingJSON struct {
-	Version          int                      `json:"version"`
-	App              string                   `json:"app"`
-	Title            string                   `json:"title,omitempty"`
-	DetectedAt       time.Time                `json:"detected_at"`
-	RecordingStarted time.Time                `json:"recording_started"`
-	RecordingEnded   time.Time                `json:"recording_ended"`
-	DurationSec      int                      `json:"duration_sec"`
-	Files            map[string]string        `json:"files"` // stream → file name in this folder
-	Participants     []string                 `json:"participants"`
-	SpeakerTimeline  []meetingJSONSpeakerTurn `json:"speaker_timeline"`
-}
-
-// writeMeetingJSON writes meeting.json next to the WAVs. It is written to a
-// temporary name and renamed into place, so a folder watcher never sees a
-// half-written file; its presence means the recording is complete.
-func writeMeetingJSON(ev *sh.Event, m meetingState, tl []speakerEntry, recStart, recEnd time.Time) error {
-	if ev == nil || ev.Path == "" {
-		return fmt.Errorf("no recording path")
-	}
-	folder := filepath.Dir(ev.Path)
-
+// meetingFile gathers what goes into meeting.json, next to the WAVs.
+func meetingFile(ev *sh.Event, m meetingState, changes []meetingfile.Change, requested time.Time) meetingfile.Input {
 	files := map[string]string{}
 	for label, p := range map[string]string{"mixed": ev.Path, "others": ev.OthersPath, "self": ev.SelfPath} {
-		if p != "" && filepath.Dir(p) == folder {
+		if p != "" && filepath.Dir(p) == filepath.Dir(ev.Path) {
 			files[label] = filepath.Base(p)
 		}
 	}
-
-	participants := make([]string, 0, len(m.participantsSeen))
-	for name := range m.participantsSeen {
-		participants = append(participants, name)
+	r := ev.Recording
+	return meetingfile.Input{
+		App:        m.app,
+		Title:      m.title,
+		DetectedAt: m.started,
+		Requested:  requested,
+		Files:      files,
+		Others:     meetingfile.Stream{Started: r.OthersStarted, Ended: r.OthersEnded, Duration: r.OthersDuration},
+		Self:       meetingfile.Stream{Started: r.SelfStarted, Ended: r.SelfEnded, Duration: r.SelfDuration},
+		RecordedBy: myDisplayName(),
+		Visible:    r.VisibleParticipants,
+		Changes:    changes,
+		Detection: meetingfile.Detection{
+			Frames:             r.SpeakerFrames,
+			FramesWithoutTiles: r.SpeakerFramesWithoutTiles,
+			Interval:           r.SpeakerInterval,
+		},
 	}
-	sort.Strings(participants)
-
-	var turns []meetingJSONSpeakerTurn
-	last := "\x00"
-	for _, e := range tl {
-		key := strings.Join(e.speakers, "\x1f")
-		if key == last {
-			continue
-		}
-		last = key
-		sp := e.speakers
-		if sp == nil {
-			sp = []string{}
-		}
-		turns = append(turns, meetingJSONSpeakerTurn{
-			OffsetSec: e.at.Sub(recStart).Round(100 * time.Millisecond).Seconds(),
-			Speakers:  sp,
-		})
-	}
-	if turns == nil {
-		turns = []meetingJSONSpeakerTurn{}
-	}
-
-	doc := meetingJSON{
-		Version:          1,
-		App:              m.app,
-		Title:            m.title,
-		DetectedAt:       m.started,
-		RecordingStarted: recStart,
-		RecordingEnded:   recEnd,
-		DurationSec:      int(recEnd.Sub(recStart).Seconds()),
-		Files:            files,
-		Participants:     participants,
-		SpeakerTimeline:  turns,
-	}
-	data, err := json.MarshalIndent(doc, "", "  ")
-	if err != nil {
-		return err
-	}
-	tmp := filepath.Join(folder, ".meeting.json.tmp")
-	if err := os.WriteFile(tmp, append(data, '\n'), 0o644); err != nil {
-		return err
-	}
-	return os.Rename(tmp, filepath.Join(folder, "meeting.json"))
 }

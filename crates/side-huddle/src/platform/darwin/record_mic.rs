@@ -99,7 +99,11 @@ unsafe extern "C" fn tap_invoke(block: *const TapBlock, buffer: ID, _when: ID) {
         state.buf.push((mono * i16::MAX as f32) as i16);
     }
 
+    let now = std::time::Instant::now();
     while state.buf.len() >= state.native_frames_chunk {
+        // The buffer ends now, so its first sample is this old.
+        let age = state.buf.len() as f64 / state.native_rate.max(1) as f64;
+        let at  = now.checked_sub(std::time::Duration::from_secs_f64(age)).unwrap_or(now);
         let native: Vec<i16> = state.buf.drain(..state.native_frames_chunk).collect();
         let pcm: Vec<i16> = if state.native_rate != state.target_rate {
             let ratio = state.native_rate as f64 / state.target_rate as f64;
@@ -112,7 +116,7 @@ unsafe extern "C" fn tap_invoke(block: *const TapBlock, buffer: ID, _when: ID) {
         } else {
             native
         };
-        let _ = state.tx.try_send(AudioChunk { pcm });
+        let _ = state.tx.try_send(AudioChunk { pcm, at });
     }
 }
 

@@ -125,6 +125,8 @@ func main() {
 | `PermStatus` | `string` | `PermissionStatus` |
 | `CaptureKind` | `string` | `CaptureStatus` |
 | `Capturing` | `bool` | `CaptureStatus` |
+| `AudioOffset` | `time.Duration` | `SpeakerChanged` — position in the others WAV; negative when nothing is being recorded |
+| `Recording` | `RecordingInfo` | `RecordingReady` — start, end and length of each stream, and what speaker detection saw |
 
 ## Configuration
 

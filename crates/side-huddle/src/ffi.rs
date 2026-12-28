@@ -93,6 +93,44 @@
             // CaptureStatus fields
             pub capture_kind: SHCaptureKind,
             pub capturing:    c_int,  // 1 = capturing, 0 = interrupted
+
+            // SpeakerChanged: position in the `others` WAV in ms, -1 = none
+            pub audio_offset_ms: i64,
+
+            // RecordingReady fields
+            pub recording: SHRecordingInfo,
+        }
+
+        /// Timing of a finished recording and what speaker detection saw.
+        /// Times are milliseconds since the Unix epoch, 0 = the stream is empty.
+        #[repr(C)]
+        #[derive(Clone, Copy)]
+        pub struct SHRecordingInfo {
+            pub others_started_ms:  i64,
+            pub others_ended_ms:    i64,
+            pub others_duration_ms: i64,
+            pub self_started_ms:    i64,
+            pub self_ended_ms:      i64,
+            pub self_duration_ms:   i64,
+
+            pub speaker_frames:               u32,  // window examined n times; 0 = detection off
+            pub speaker_frames_without_tiles: u32,  // … of which no participant tile was readable
+            pub speaker_interval_ms:          u32,  // average time between examinations
+            pub visible_participants: *const c_char, // tab-separated names on the tiles
+        }
+
+        impl SHRecordingInfo {
+            const NONE: Self = Self {
+                others_started_ms: 0, others_ended_ms: 0, others_duration_ms: 0,
+                self_started_ms: 0, self_ended_ms: 0, self_duration_ms: 0,
+                speaker_frames: 0, speaker_frames_without_tiles: 0, speaker_interval_ms: 0,
+                visible_participants: std::ptr::null(),
+            };
+        }
+
+        fn unix_ms(t: Option<std::time::SystemTime>) -> i64 {
+            t.and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+                .map_or(0, |d| d.as_millis() as i64)
         }
 
         /// Callback invoked for every event.  String pointers are valid only for the
@@ -138,51 +176,51 @@
                         PermissionGranted::Denied       => SHPermissionStatus::Denied,
                     },
                     capture_kind: SHCaptureKind::Audio,
-                    capturing: 0,
+                    capturing: 0, audio_offset_ms: -1, recording: SHRecordingInfo::NONE,
                 },
                 Event::PermissionsGranted => SHEvent {
                     kind: SHEventKind::PermissionsGranted,
                     app: null, title: null, path: null, others_path: null,
                     self_path: null, message: null, participant: null,
                     permission: SHPermission::Microphone, perm_status: SHPermissionStatus::Granted,
-                    capture_kind: SHCaptureKind::Audio, capturing: 0,
+                    capture_kind: SHCaptureKind::Audio, capturing: 0, audio_offset_ms: -1, recording: SHRecordingInfo::NONE,
                 },
                 Event::MeetingDetected { app, .. } => SHEvent {
                     kind: SHEventKind::MeetingDetected,
                     app: str_ptr(app, &mut s1), title: null, path: null, others_path: null,
                     self_path: null, message: null, participant: null,
                     permission: SHPermission::Microphone, perm_status: SHPermissionStatus::Granted,
-                    capture_kind: SHCaptureKind::Audio, capturing: 0,
+                    capture_kind: SHCaptureKind::Audio, capturing: 0, audio_offset_ms: -1, recording: SHRecordingInfo::NONE,
                 },
                 Event::MeetingUpdated { app, title } => SHEvent {
                     kind: SHEventKind::MeetingUpdated,
                     app: str_ptr(app, &mut s1), title: str_ptr(title, &mut s2),
                     path: null, others_path: null, self_path: null, message: null, participant: null,
                     permission: SHPermission::Microphone, perm_status: SHPermissionStatus::Granted,
-                    capture_kind: SHCaptureKind::Audio, capturing: 0,
+                    capture_kind: SHCaptureKind::Audio, capturing: 0, audio_offset_ms: -1, recording: SHRecordingInfo::NONE,
                 },
                 Event::MeetingEnded { app } => SHEvent {
                     kind: SHEventKind::MeetingEnded,
                     app: str_ptr(app, &mut s1), title: null, path: null, others_path: null,
                     self_path: null, message: null, participant: null,
                     permission: SHPermission::Microphone, perm_status: SHPermissionStatus::Granted,
-                    capture_kind: SHCaptureKind::Audio, capturing: 0,
+                    capture_kind: SHCaptureKind::Audio, capturing: 0, audio_offset_ms: -1, recording: SHRecordingInfo::NONE,
                 },
                 Event::RecordingStarted { app } => SHEvent {
                     kind: SHEventKind::RecordingStarted,
                     app: str_ptr(app, &mut s1), title: null, path: null, others_path: null,
                     self_path: null, message: null, participant: null,
                     permission: SHPermission::Microphone, perm_status: SHPermissionStatus::Granted,
-                    capture_kind: SHCaptureKind::Audio, capturing: 0,
+                    capture_kind: SHCaptureKind::Audio, capturing: 0, audio_offset_ms: -1, recording: SHRecordingInfo::NONE,
                 },
                 Event::RecordingEnded { app } => SHEvent {
                     kind: SHEventKind::RecordingEnded,
                     app: str_ptr(app, &mut s1), title: null, path: null, others_path: null,
                     self_path: null, message: null, participant: null,
                     permission: SHPermission::Microphone, perm_status: SHPermissionStatus::Granted,
-                    capture_kind: SHCaptureKind::Audio, capturing: 0,
+                    capture_kind: SHCaptureKind::Audio, capturing: 0, audio_offset_ms: -1, recording: SHRecordingInfo::NONE,
                 },
-                Event::RecordingReady { mixed_path, others_path, self_path, app } => SHEvent {
+                Event::RecordingReady { mixed_path, others_path, self_path, app, timing, speaker_detection } => SHEvent {
                     kind: SHEventKind::RecordingReady,
                     app:         str_ptr(app, &mut s1),
                     path:        str_ptr(mixed_path.to_str().unwrap_or(""),  &mut s2),
@@ -190,7 +228,21 @@
                     self_path:   str_ptr(self_path.to_str().unwrap_or(""),   &mut s4),
                     title: null, message: null, participant: null,
                     permission: SHPermission::Microphone, perm_status: SHPermissionStatus::Granted,
-                    capture_kind: SHCaptureKind::Audio, capturing: 0,
+                    capture_kind: SHCaptureKind::Audio, capturing: 0, audio_offset_ms: -1,
+                    recording: SHRecordingInfo {
+                        others_started_ms:  unix_ms(timing.others.started_at),
+                        others_ended_ms:    unix_ms(timing.others.ended_at),
+                        others_duration_ms: timing.others.duration.as_millis() as i64,
+                        self_started_ms:    unix_ms(timing.mic.started_at),
+                        self_ended_ms:      unix_ms(timing.mic.ended_at),
+                        self_duration_ms:   timing.mic.duration.as_millis() as i64,
+                        speaker_frames:               speaker_detection.frames,
+                        speaker_frames_without_tiles: speaker_detection.frames_without_tiles,
+                        speaker_interval_ms:          speaker_detection.interval.as_millis() as u32,
+                        visible_participants: str_ptr(
+                            &speaker_detection.visible.iter().map(String::as_str)
+                                .collect::<Vec<_>>().join("\t"), &mut s5),
+                    },
                 },
                 Event::CaptureStatus { kind, capturing } => SHEvent {
                     kind: SHEventKind::CaptureStatus,
@@ -202,6 +254,7 @@
                         CaptureKind::Video => SHCaptureKind::Video,
                     },
                     capturing: if *capturing { 1 } else { 0 },
+                    audio_offset_ms: -1, recording: SHRecordingInfo::NONE,
                 },
                 Event::Error { message } => SHEvent {
                     kind: SHEventKind::Error,
@@ -209,9 +262,9 @@
                     app: null, title: null, path: null, others_path: null,
                     self_path: null, participant: null,
                     permission: SHPermission::Microphone, perm_status: SHPermissionStatus::Granted,
-                    capture_kind: SHCaptureKind::Audio, capturing: 0,
+                    capture_kind: SHCaptureKind::Audio, capturing: 0, audio_offset_ms: -1, recording: SHRecordingInfo::NONE,
                 },
-                Event::SpeakerChanged { speakers, app } => SHEvent {
+                Event::SpeakerChanged { speakers, app, audio_offset } => SHEvent {
                     kind: SHEventKind::SpeakerChanged,
                     app:         str_ptr(app, &mut s1),
                     participant: str_ptr(&speakers.join("\t"), &mut s6),
@@ -219,6 +272,7 @@
                     self_path: null, message: null,
                     permission: SHPermission::Microphone, perm_status: SHPermissionStatus::Granted,
                     capture_kind: SHCaptureKind::Audio, capturing: 0,
+                    audio_offset_ms: audio_offset.map_or(-1, |d| d.as_millis() as i64), recording: SHRecordingInfo::NONE,
                 },
             };
 

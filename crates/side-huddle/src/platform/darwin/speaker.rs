@@ -1,14 +1,23 @@
 //! SpeakerWatcher — live speaker detection via CGWindowListCreateImage + AX tree.
 //!
-//! Polls every 100 ms while a meeting is active.  Uses CoreGraphics window capture
-//! for pixel analysis (chromatic border ring detection) and the Accessibility API to
-//! map each participant tile's screen position to a display name.  When the set of
-//! detected speakers changes, calls the registered `on_change` closure.
+//! Polls while a meeting is active: finds the participant tiles through the
+//! Accessibility API (name and screen position), captures the window and asks
+//! `crate::speaking` which tiles show the speaking ring.  When the set of
+//! speakers changes, calls the registered `on_change` closure with the time of
+//! the picture where the change was first seen.
+//!
+//! Runs on its own thread and never touches the audio path: if anything here
+//! fails, the recording goes on without names.
+//!
+//! Set `HUDDLE_SPEAKER_DEBUG=1` to print what is measured on each tile, with
+//! no names.
 
 use std::collections::BTreeSet;
 use std::ffi::{c_void, CString};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{sync_channel, RecvTimeoutError};
-use std::time::Duration;
+use std::sync::Arc;
+use std::time::{Duration, Instant};
 
 use core_foundation::base::TCFType;
 use core_foundation::string::CFString;
@@ -19,6 +28,8 @@ use core_foundation_sys::number::{CFNumberGetValue, CFNumberRef, kCFNumberFloat6
 use core_foundation_sys::string::{CFStringGetCString, CFStringRef, kCFStringEncodingUTF8};
 use core_graphics::geometry::CGRect;
 
+use crate::speaking::{self, Frame, SpeakerTracker, TileRect};
+
 // ── CoreGraphics raw bindings ─────────────────────────────────────────────────
 
 type CGImageRef      = *mut c_void;
@@ -27,9 +38,13 @@ type CGColorSpaceRef = *mut c_void;
 
 const KCG_IMAGE_ALPHA_PREMULTIPLIED_LAST: u32 = 1;
 const KCG_BITMAP_BYTE_ORDER_32_BIG:       u32 = 4 << 12;
+const KCG_WINDOW_LIST_INCLUDING_WINDOW:   u32 = 1 << 3;
+const KCG_WINDOW_IMAGE_IGNORE_FRAMING:    u32 = 1 << 0;
+const KCG_WINDOW_IMAGE_NOMINAL_RES:       u32 = 1 << 4;
 
 #[link(name = "CoreGraphics", kind = "framework")]
 extern "C" {
+    static CGRectNull: CGRect;
     fn CGImageGetWidth(img: CGImageRef)  -> usize;
     fn CGImageGetHeight(img: CGImageRef) -> usize;
     fn CGImageRelease(img: CGImageRef);
@@ -50,12 +65,11 @@ fn capture_window_cg(window_id: u32) -> Option<CGImageRef> {
     let sym = CString::new("CGWindowListCreateImage").unwrap();
     let ptr = unsafe { libc::dlsym(libc::RTLD_DEFAULT, sym.as_ptr()) };
     if ptr.is_null() { return None; }
-    let null_rect = CGRect::new(
-        &core_graphics::geometry::CGPoint { x: f64::MAX / 2.0, y: f64::MAX / 2.0 },
-        &core_graphics::geometry::CGSize  { width: 0.0, height: 0.0 },
-    );
     let f: Fn = unsafe { std::mem::transmute(ptr) };
-    let img = unsafe { f(null_rect, 1 << 3, window_id, (1 << 0) | (1 << 2)) };
+    let img = unsafe {
+        f(CGRectNull, KCG_WINDOW_LIST_INCLUDING_WINDOW, window_id,
+          KCG_WINDOW_IMAGE_IGNORE_FRAMING | KCG_WINDOW_IMAGE_NOMINAL_RES)
+    };
     if img.is_null() { None } else { Some(img) }
 }
 
@@ -78,7 +92,16 @@ fn cg_image_to_rgba(img: CGImageRef) -> Option<(Vec<u8>, i32, i32)> {
 
 // ── AX tile finder ────────────────────────────────────────────────────────────
 
-struct Tile { name: String, x: f64, y: f64, w: f64, h: f64 }
+struct Tile {
+    name:  String,
+    /// Speaking state spelled out in the accessibility title, if any.
+    state: Option<bool>,
+    x: f64, y: f64, w: f64, h: f64,
+}
+
+/// Smallest height, in points, of a participant tile.  Rows of an open menu
+/// have the same accessibility role and are shorter.
+const MIN_TILE_HEIGHT: f64 = 48.0;
 
 fn strip_ax_state_suffixes(s: &str) -> String {
     let cut = [", muted", ", unmuted", ", speaking", ", not speaking", ", Context menu"];
@@ -145,15 +168,18 @@ fn ax_find_tiles(pid: i32) -> Vec<Tile> {
     unsafe fn recurse(el: AXUIElementRef, depth: usize, out: &mut Vec<Tile>) {
         if depth >= 40 { return; }
         if ax_str(el, "AXRole").as_deref() == Some("AXMenuItem") {
+            let raw = ax_str(el, "AXTitle").filter(|s| !s.is_empty())
+                .or_else(|| ax_str(el, "AXDescription")).unwrap_or_default();
             let name = find_name_text(el, 0).or_else(|| {
-                let raw = ax_str(el, "AXTitle").filter(|s| !s.is_empty())
-                    .or_else(|| ax_str(el, "AXDescription")).unwrap_or_default();
                 let n = strip_ax_state_suffixes(&raw);
                 if n.is_empty() { None } else { Some(n) }
             }).unwrap_or_default();
             if !name.is_empty() {
                 if let (Some(p), Some(s)) = (ax_val::<Pt>(el,"AXPosition",1), ax_val::<Sz>(el,"AXSize",2)) {
-                    if s.w > 10.0 && s.h > 10.0 { out.push(Tile { name, x:p.x, y:p.y, w:s.w, h:s.h }); }
+                    if s.w >= MIN_TILE_HEIGHT && s.h >= MIN_TILE_HEIGHT {
+                        let state = speaking::state_from_title(&raw);
+                        out.push(Tile { name, state, x:p.x, y:p.y, w:s.w, h:s.h });
+                    }
                 }
             }
             return;
@@ -175,58 +201,6 @@ fn ax_find_tiles(pid: i32) -> Vec<Tile> {
         }
     }
     tiles
-}
-
-// ── Pixel analysis ────────────────────────────────────────────────────────────
-
-fn is_saturated(r: u8, g: u8, b: u8) -> bool {
-    let (r,g,b) = (r as i32, g as i32, b as i32);
-    (r.max(g).max(b) - r.min(g).min(b)) > 35 && r.max(g).max(b) > 40
-}
-
-/// Sample chromatic pixels using two strategies:
-/// 1. 8px outer border (camera-ON ring around the whole tile)
-/// 2. Sparse whole-tile scan every 4px (camera-OFF avatar ring)
-/// Returns the ratio from whichever strategy found more chromatic content.
-fn sample_border(px: &[u8], iw: i32, ih: i32, tx: f64, ty: f64, tw: f64, th: f64) -> f64 {
-    let x0=(tx as i32).max(0); let y0=(ty as i32).max(0);
-    let x1=((tx+tw) as i32).min(iw-1); let y1=((ty+th) as i32).min(ih-1);
-    if x1<=x0||y1<=y0 { return 0.0; }
-
-    // Strategy 1: 8px outer border
-    let border_ratio = {
-        let (mut chroma, mut n) = (0i32, 0i32);
-        let mut s = |x:i32, y:i32| {
-            if x<0||x>=iw||y<0||y>=ih { return; }
-            let o=((y*iw+x)*4) as usize;
-            if is_saturated(px[o],px[o+1],px[o+2]) { chroma+=1; }
-            n+=1;
-        };
-        for bw in 0..8i32 {
-            let mut x=x0; while x<=x1{s(x,y0+bw);s(x,y1-bw);x+=2;}
-            let mut y=y0; while y<=y1{s(x0+bw,y);s(x1-bw,y);y+=2;}
-        }
-        if n>0 { chroma as f64/n as f64 } else { 0.0 }
-    };
-
-    // Strategy 2: sparse whole-tile scan every 4px
-    let full_ratio = {
-        let (mut chroma, mut n) = (0i32, 0i32);
-        let mut y=y0; while y<=y1 {
-            let mut x=x0; while x<=x1 {
-                if x>=0&&x<iw&&y>=0&&y<ih {
-                    let o=((y*iw+x)*4) as usize;
-                    if is_saturated(px[o],px[o+1],px[o+2]) { chroma+=1; }
-                    n+=1;
-                }
-                x+=4;
-            }
-            y+=4;
-        }
-        if n>0 { chroma as f64/n as f64 } else { 0.0 }
-    };
-
-    border_ratio.max(full_ratio)
 }
 
 // ── Window discovery ──────────────────────────────────────────────────────────
@@ -320,126 +294,108 @@ fn cg_str(d: CFDictionaryRef, k: &str) -> Option<String> {
     if ok != 0 { unsafe { std::ffi::CStr::from_ptr(buf.as_ptr()).to_str().ok().map(|s| s.to_owned()) } } else { None }
 }
 
-// ── One probe frame ───────────────────────────────────────────────────────────
+// ── One look at the window ────────────────────────────────────────────────────
 
-static PREV_FRAME: std::sync::Mutex<Vec<u8>> = std::sync::Mutex::new(Vec::new());
+/// What one look at the meeting windows showed.
+struct Observation {
+    visible:  BTreeSet<String>,
+    speaking: BTreeSet<String>,
+}
 
-/// Capture one frame across all visible meeting windows and return the names
-/// of currently-speaking participants.
+/// Looks at the visible meeting windows once.  Returns the time the pictures
+/// were taken, and `None` when no participant tile could be read.
 ///
 /// Each AX tile is matched to whichever window's screen-bounds contain its
-/// centre point.  All eligible windows are captured; the primary (largest)
-/// window is used for frame-diff detection of brief ring flashes.
-pub(crate) fn probe_once(app: &str, pid: u32) -> Vec<String> {
+/// centre point, and judged only by its own pixels.
+fn observe(app: &str, pid: u32) -> (Instant, Option<Observation>) {
     let owner = super::window::cg_window_owner(app);
     let windows = find_meeting_windows(&owner);
-    if windows.is_empty() { return vec![]; }
+    if windows.is_empty() { return (Instant::now(), None); }
 
-    let tiles = std::panic::catch_unwind(|| ax_find_tiles(pid as i32)).unwrap_or_default();
-    if tiles.is_empty() { return vec![]; }
+    let tiles = ax_find_tiles(pid as i32);
+    let at = Instant::now();
+    let debug = std::env::var_os("HUDDLE_SPEAKER_DEBUG").is_some();
+    let mut seen = Observation { visible: BTreeSet::new(), speaking: BTreeSet::new() };
 
-    // Map each tile to the window whose bounds contain its centre point.
-    struct TileWin<'a> { tile: &'a Tile, win_id: u32, wx: f64, wy: f64, ww: f64, wh: f64 }
-    let tile_wins: Vec<TileWin> = tiles.iter().filter_map(|t| {
-        let cx = t.x + t.w / 2.0;
-        let cy = t.y + t.h / 2.0;
-        for &(wid, wx, wy, ww, wh) in &windows {
-            if cx >= wx && cx < wx+ww && cy >= wy && cy < wy+wh {
-                return Some(TileWin { tile: t, win_id: wid, wx, wy, ww, wh });
+    for (i, &(id, wx, wy, ww, wh)) in windows.iter().enumerate() {
+        let holds = |w: &(u32, f64, f64, f64, f64), t: &Tile| {
+            let (cx, cy) = (t.x + t.w / 2.0, t.y + t.h / 2.0);
+            cx >= w.1 && cx < w.1 + w.3 && cy >= w.2 && cy < w.2 + w.4
+        };
+        // The first (largest) window that contains the tile owns it.
+        let mine: Vec<&Tile> = tiles.iter()
+            .filter(|t| windows.iter().position(|w| holds(w, t)) == Some(i))
+            .collect();
+        if mine.is_empty() { continue; }
+
+        let Some(img) = capture_window_cg(id) else { continue };
+        let rgba = cg_image_to_rgba(img);
+        unsafe { CGImageRelease(img); }
+        let Some((px, w, h)) = rgba else { continue };
+        let (sx, sy) = (w as f64 / ww, h as f64 / wh);
+        let frame = Frame { px: &px, w, h };
+
+        for (n, t) in mine.into_iter().enumerate() {
+            let rect = TileRect {
+                x: (t.x - wx) * sx, y: (t.y - wy) * sy, w: t.w * sx, h: t.h * sy, scale: sx,
+            };
+            let ring = speaking::ring_in(&frame, &rect);
+            let on = t.state.unwrap_or(ring.is_some());
+            if debug {
+                eprintln!("speaker-debug window {i} {w}x{h} tile {n} {:.0}x{:.0} title {:?} ring {ring:?} \
+                           closest {} speaking {on}",
+                          rect.w, rect.h, t.state, speaking::describe(&frame, &rect));
             }
-        }
-        None
-    }).collect();
-    if tile_wins.is_empty() { return vec![]; }
-
-    // Frame diff on primary (largest) window only — catches brief ring flashes.
-    let (primary_id, _, _, pw, ph) = windows[0];
-    let diff_px: u32 = if let Some(img_ref) = capture_window_cg(primary_id) {
-        let rgba = cg_image_to_rgba(img_ref);
-        unsafe { CGImageRelease(img_ref); }
-        if let Some((pixels, _, _)) = rgba {
-            let mut prev = PREV_FRAME.lock().unwrap();
-            let dp: u32 = if prev.len() == pixels.len() {
-                pixels.chunks(4).zip(prev.chunks(4)).map(|(c, o)| {
-                    let d = ((c[0] as i32-o[0] as i32).abs()
-                           + (c[1] as i32-o[1] as i32).abs()
-                           + (c[2] as i32-o[2] as i32).abs()) as u32;
-                    if d > 20 && is_saturated(c[0], c[1], c[2]) { 1u32 } else { 0 }
-                }).sum()
-            } else { 0 };
-            *prev = pixels;
-            dp
-        } else { 0 }
-    } else { 0 };
-
-    // Capture each needed window once, then run per-tile pixel analysis.
-    let needed_ids: std::collections::BTreeSet<u32> =
-        tile_wins.iter().map(|tw| tw.win_id).collect();
-    let img_cache: std::collections::HashMap<u32, Option<(Vec<u8>, i32, i32)>> =
-        needed_ids.iter().map(|&id| {
-            let rgba = capture_window_cg(id).and_then(|img_ref| {
-                let r = cg_image_to_rgba(img_ref);
-                unsafe { CGImageRelease(img_ref); }
-                r
-            });
-            (id, rgba)
-        }).collect();
-
-    let _ = (pw, ph); // suppress unused-variable warnings on the primary window dims
-
-    let mut speakers = Vec::new();
-    for tw in &tile_wins {
-        if let Some(Some((pixels, img_w, img_h))) = img_cache.get(&tw.win_id) {
-            let sx = *img_w as f64 / tw.ww;
-            let sy = *img_h as f64 / tw.wh;
-            let rx = (tw.tile.x - tw.wx) * sx;
-            let ry = (tw.tile.y - tw.wy) * sy;
-            let ratio = sample_border(pixels, *img_w, *img_h,
-                                      rx, ry, tw.tile.w * sx, tw.tile.h * sy);
-            // diff_px fires for ALL tiles when ANY window flashes — conservative
-            // but acceptable: a flash means someone just started speaking.
-            if ratio > 0.02 || diff_px > 200 {
-                speakers.push(tw.tile.name.clone());
-            }
+            seen.visible.insert(t.name.clone());
+            if on { seen.speaking.insert(t.name.clone()); }
         }
     }
-    speakers
+    let found = !seen.visible.is_empty();
+    (at, found.then_some(seen))
 }
 
 // ── SpeakerWatcher ────────────────────────────────────────────────────────────
 
-/// Polls speaker state every 100 ms and calls `on_change` whenever the set changes.
+/// Polls speaker state and calls `on_change(time, speakers)` whenever the set
+/// changes.
 pub(crate) struct SpeakerWatcher {
     stop_tx: std::sync::mpsc::SyncSender<()>,
+    stopped: Arc<AtomicBool>,
 }
 
 impl SpeakerWatcher {
     pub(crate) fn start(
         app: String,
         pid: u32,
-        on_change: impl Fn(Vec<String>) + Send + 'static,
+        on_change: impl Fn(Instant, Vec<String>) + Send + 'static,
     ) -> Self {
         let (stop_tx, stop_rx) = sync_channel::<()>(1);
+        let stopped = Arc::new(AtomicBool::new(false));
+        let stopped2 = Arc::clone(&stopped);
         std::thread::spawn(move || {
-            let mut last: BTreeSet<String> = BTreeSet::new();
+            let mut tracker = SpeakerTracker::default();
             loop {
                 match stop_rx.recv_timeout(Duration::from_millis(100)) {
                     Ok(()) | Err(RecvTimeoutError::Disconnected) => break,
                     Err(RecvTimeoutError::Timeout) => {}
                 }
-                let cur: BTreeSet<String> = probe_once(&app, pid).into_iter().collect();
-                if cur != last {
-                    on_change(cur.iter().cloned().collect());
-                    last = cur;
+                let (at, seen) = std::panic::catch_unwind(|| observe(&app, pid))
+                    .unwrap_or_else(|_| (Instant::now(), None));
+                // A look can outlast the meeting; it must not leak into the next.
+                if stopped2.load(Ordering::SeqCst) { break; }
+                speaking::stats_frame(at, seen.as_ref().map(|o| &o.visible));
+                if let Some((t, speakers)) = tracker.push(at, seen.map(|o| o.speaking)) {
+                    on_change(t, speakers);
                 }
             }
         });
-        SpeakerWatcher { stop_tx }
+        SpeakerWatcher { stop_tx, stopped }
     }
 }
 
 impl Drop for SpeakerWatcher {
     fn drop(&mut self) {
+        self.stopped.store(true, Ordering::SeqCst);
         let _ = self.stop_tx.try_send(());
     }
 }

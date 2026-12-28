@@ -134,7 +134,7 @@ fn event_to_js(env: &Env, event: &Event) -> napi::Result<JsObject> {
             obj.set_named_property("app", env.create_string(app)?)?;
             obj.set_named_property("title", env.create_string(title)?)?;
         }
-        Event::RecordingReady { mixed_path, others_path, self_path, app } => {
+        Event::RecordingReady { mixed_path, others_path, self_path, app, .. } => {
             obj.set_named_property("app", env.create_string(app)?)?;
             obj.set_named_property(
                 "mixedPath",
@@ -159,7 +159,7 @@ fn event_to_js(env: &Env, event: &Event) -> napi::Result<JsObject> {
         Event::Error { message } => {
             obj.set_named_property("message", env.create_string(message)?)?;
         }
-        Event::SpeakerChanged { speakers, app } => {
+        Event::SpeakerChanged { speakers, app, .. } => {
             obj.set_named_property("app", env.create_string(app)?)?;
             let mut arr = env.create_array_with_length(speakers.len())?;
             for (i, name) in speakers.iter().enumerate() {

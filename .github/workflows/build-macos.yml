@@ -33,6 +33,9 @@ jobs:
       - name: Rust tests
         run: cargo test -p side-huddle --lib
 
+      - name: Go tests
+        run: go test ./internal/...
+
       - name: Build and package (ad-hoc)
         run: bash packaging/macos/package.sh arm64 "0.0.0"
 

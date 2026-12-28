@@ -12,7 +12,7 @@ Based on side-huddle by Ken Chau (MIT license, kept in `LICENSE`). Huddle Bridge
 - **Stop Recording** now stops the recording in progress.
 - **Record Meetings Automatically** starts recording as soon as a meeting is detected, with no popup click (off by default).
 - **Transcribe Locally (Whisper)** turns local transcription after each meeting on or off (off by default).
-- **Detect Speakers (needs Accessibility)** turns on the speaker detector, which names who is talking (off by default). macOS asks for the Accessibility permission only when you turn it on. A change applies from the next meeting.
+- **Detect Speakers (needs Accessibility)** turns on the speaker detector, which names who is talking in Teams (off by default). macOS asks for the Accessibility permission only when you turn it on. A change applies from the next meeting.
 - **Transcription Language**: Automatic, Português or English. Any choice other than English uses the multilingual model `ggml-small.bin` when it is installed.
 - The menu no longer stays stuck in "recording" when nothing was captured.
 
@@ -21,12 +21,70 @@ Recordings still go to `~/Documents/SideHuddle`, one folder per meeting. `meetin
 
 | Field | Content |
 |---|---|
-| `version` | Format version (1) |
+| `version` | Format version (2). Version 1 had unreliable names and times |
 | `app`, `title` | Meeting app and window title |
-| `detected_at`, `recording_started`, `recording_ended`, `duration_sec` | Times of the meeting and the recording |
+| `detected_at` | When the meeting was detected |
+| `recording_started`, `recording_ended`, `duration_sec` | Capture time of the first and last sample, with time zone, and length of the audio |
 | `files` | WAV file names by stream: `mixed`, `others`, `self` |
-| `participants` | Names seen speaking (only with **Detect Speakers** on) |
-| `speaker_timeline` | `offset_sec` from the start of the recording and the `speakers` at that moment; empty list means silence (only with **Detect Speakers** on) |
+| `time_zero` | What `recording_started` and every offset are relative to: `others_first_sample` normally, `self_first_sample` when no meeting audio was captured, `recording_requested` when there is no audio time at all |
+| `stream_start_sec`, `stream_duration_sec` | Where each WAV begins on that scale, and how long it is. The microphone starts a moment after the meeting audio, so `self` is usually above 0. `mixed` joins both files at their first sample |
+| `recorded_by` | Full name of the macOS account, to match the `self` stream. It can differ from the name in Teams |
+| `participants` | Names seen speaking |
+| `visible_participants` | Names seen on participant tiles, whether they spoke or not. Teams does not show everyone in large meetings |
+| `speaker_turns` | One entry per stretch of speech, by start time: `name`, `start_sec`, `end_sec`. People speaking at the same time overlap |
+| `speaker_timeline` | The same information as changes: `offset_sec` and the `speakers` from then on; empty list means nobody |
+| `speaker_detection` | `enabled`; `frames`, how many times the window was examined; `frames_without_tiles`, how many of those showed no participant tile (window hidden, no Accessibility permission, app other than Teams); `interval_sec`, average time between two looks |
+
+The names and speech fields are filled only with **Detect Speakers** on. Example, with invented names:
+
+```json
+{
+  "version": 2,
+  "app": "Microsoft Teams",
+  "title": "Reunião de exemplo",
+  "detected_at": "2026-12-18T15:05:55.25-03:00",
+  "recording_started": "2026-12-18T15:06:00.25-03:00",
+  "recording_ended": "2026-12-18T15:06:10.25-03:00",
+  "duration_sec": 10,
+  "files": {
+    "mixed": "Reunião de exemplo.wav",
+    "others": "Reunião de exemplo-others.wav",
+    "self": "Reunião de exemplo-self.wav"
+  },
+  "participants": ["Ana Exemplo", "Bruno Exemplo"],
+  "speaker_timeline": [
+    {"offset_sec": 1.25, "speakers": ["Bruno Exemplo"]},
+    {"offset_sec": 3, "speakers": ["Ana Exemplo", "Bruno Exemplo"]},
+    {"offset_sec": 4, "speakers": ["Ana Exemplo"]},
+    {"offset_sec": 6, "speakers": []}
+  ],
+  "time_zero": "others_first_sample",
+  "stream_start_sec": {"others": 0, "self": 0.42},
+  "stream_duration_sec": {"others": 10, "self": 9.58},
+  "speaker_turns": [
+    {"name": "Bruno Exemplo", "start_sec": 1.25, "end_sec": 4},
+    {"name": "Ana Exemplo", "start_sec": 3, "end_sec": 6}
+  ],
+  "visible_participants": ["Ana Exemplo", "Bruno Exemplo", "Davi Exemplo"],
+  "recorded_by": "Carla Exemplo",
+  "speaker_detection": {
+    "enabled": true,
+    "source": "teams_window",
+    "frames": 50,
+    "frames_without_tiles": 2,
+    "interval_sec": 0.2
+  }
+}
+```
+
+#### How speech is detected
+
+Several times a second, the app takes a picture of the meeting window and looks at each participant tile on its own. Someone counts as speaking when their tile shows the Teams speaking ring: a thin blue-violet line of a single colour around the tile, or around the avatar when the camera is off. Colourful cameras, photos and avatars, the yellow raised-hand border and flashes elsewhere in the window do not count. In an English Teams, the muted state in the tile's accessibility text also rules a person out.
+
+- Turn times come from the ring, so they include the delay with which Teams shows and hides it, plus up to one `interval_sec`. They are not measured from the voice.
+- The accepted colour and shape of the ring are estimates, not yet calibrated against real meetings. To see what is measured on each tile, with no names, quit the app and start it with `open -a HuddleBridge --env HUDDLE_SPEAKER_DEBUG=1 --stderr /tmp/huddle-speaker.log`.
+- A ring over a picture of almost the same colour can be missed. People with no readable name are left out.
+- A failure in the detector never stops or delays the recording; the lists just stay empty.
 
 ### Core and packaging
 - WAV files are written through a buffer, and an empty recording now ends cleanly.

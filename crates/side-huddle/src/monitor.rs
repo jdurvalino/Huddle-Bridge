@@ -147,7 +147,7 @@
                 g.speaker_watcher = Some(SpeakerWatcher::start(
                     app4.clone(),
                     pid,
-                    move |speakers| {
+                    move |at, speakers| {
                         let g2 = inner4.lock().unwrap();
                         if !g2.in_meeting { return; }
                         let handlers = g2.handlers.clone();
@@ -158,6 +158,7 @@
                             title:    None,
                             pid:      0,
                             speakers,
+                            at:       Some(at),
                         };
                         for h in &handlers { h(det.clone()); }
                     },
@@ -167,7 +168,7 @@
 
         let handlers = g.handlers.clone();
         drop(g);
-        let det = Detection { kind: DetectionKind::Started, app, title: None, pid, speakers: vec![] };
+        let det = Detection { kind: DetectionKind::Started, app, title: None, pid, speakers: vec![], at: None };
         for h in &handlers { h(det.clone()); }
     }
 
@@ -176,7 +177,7 @@
         if !g.in_meeting { return; }
         let handlers = g.handlers.clone();
         drop(g);
-        let det = Detection { kind: DetectionKind::Updated, app, title: Some(title), pid: 0, speakers: vec![] };
+        let det = Detection { kind: DetectionKind::Updated, app, title: Some(title), pid: 0, speakers: vec![], at: None };
         for h in &handlers { h(det.clone()); }
     }
 
@@ -191,6 +192,6 @@
 
         let handlers = g.handlers.clone();
         drop(g);
-        let det = Detection { kind: DetectionKind::Ended, app, title: None, pid: 0, speakers: vec![] };
+        let det = Detection { kind: DetectionKind::Ended, app, title: None, pid: 0, speakers: vec![], at: None };
         for h in &handlers { h(det.clone()); }
     }

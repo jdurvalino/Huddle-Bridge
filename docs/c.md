@@ -168,6 +168,9 @@ typedef struct SHEvent {
     /* SH_CAPTURE_STATUS fields */
     SHCaptureKind      capture_kind;
     int                capturing;    /* 1 = capturing, 0 = interrupted              */
+
+    int64_t            audio_offset_ms; /* Position in the others WAV (SH_SPEAKER_CHANGED) */
+    SHRecordingInfo    recording;       /* Timing of the streams (SH_RECORDING_READY)      */
 } SHEvent;
 ```
 
@@ -189,6 +192,8 @@ Check `kind` first, then read the fields relevant to that event kind. Fields tha
 | `perm_status` | `SHPermissionStatus` | `SH_PERMISSION_STATUS` |
 | `capture_kind` | `SHCaptureKind` | `SH_CAPTURE_STATUS` |
 | `capturing` | `int` | `SH_CAPTURE_STATUS` — `1` = active, `0` = interrupted |
+| `audio_offset_ms` | `int64_t` | `SH_SPEAKER_CHANGED` — position in the `others` WAV in ms (`0` when the change came before the first sample); `-1` when nothing is being recorded |
+| `recording` | `SHRecordingInfo` | `SH_RECORDING_READY` — start, end and length of the `others` and `self` streams, and what speaker detection saw (see `side_huddle.h`) |
 
 ---
 
@@ -414,7 +419,7 @@ Call configuration functions before `side_huddle_start()`.
 - `side_huddle_stop()` cancels any active recording and tears down the monitor. Always call it before `side_huddle_free()`.
 - `side_huddle_record()` is a no-op if no meeting is active or if recording has already started.
 - WAV output is mono 16-bit PCM at the configured sample rate. `SH_RECORDING_READY` delivers three files: mixed (tap + mic), others (tap only), and self (mic only).
-- `SH_SPEAKER_CHANGED` — `participant` is a tab-separated list of speaker names. An empty string means silence or no chromatic ring was detected. macOS only.
+- `SH_SPEAKER_CHANGED` — `participant` is a tab-separated list of speaker names. An empty string means silence or no speaking ring was detected. macOS only.
 - The callback fires on a background thread. If `userdata` is shared with other threads, protect it with a mutex.
 
 ## Platform notes

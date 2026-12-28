@@ -6,10 +6,13 @@
     use std::sync::atomic::{AtomicBool, Ordering};
     use std::thread;
 
+    use crate::clock::StreamClock;
     use crate::mix::mix_pcm;
     use crate::monitor::Monitor;
     use crate::platform;
-    use crate::{Detection, DetectionKind, Event, Permission, PermissionGranted, Recording, Result};
+    use crate::speaking;
+    use crate::{AudioChunk, Detection, DetectionKind, Event, Permission, PermissionGranted,
+                RecordingTiming, Result, StreamTiming};
 
     // ── Public type ───────────────────────────────────────────────────────────
 
@@ -51,6 +54,8 @@
     struct RecordingHandle {
         _tap_stop: Option<Box<dyn FnOnce() + Send>>,
         _mic_stop: Option<Box<dyn FnOnce() + Send>>,
+        /// Places moments on the `others` WAV.
+        others_clock: Arc<StreamClock>,
     }
 
     impl Drop for RecordingHandle {
@@ -229,6 +234,10 @@
                 Ok(r)  => r,
                 Err(e) => { drop(state); emit(&self.inner, &Event::Error { message: e.to_string() }); return; }
             };
+            // Drain the tap from here on: its queue holds well under a second, and
+            // samples lost while the microphone starts would shift the WAV.
+            let others_clock = Arc::new(StreamClock::new(sample_rate));
+            let tap_done = drain(tap.rx.clone(), Arc::clone(&others_clock));
             let mic = match platform::start_mic(sample_rate, chunk_ms) {
                 Ok(r)  => r,
                 Err(e) => { drop(state); emit(&self.inner, &Event::Error { message: e.to_string() }); return; }
@@ -238,9 +247,10 @@
             let mut tap = tap; let mut mic = mic;
             let tap_stop = tap.stop_fn.take();
             let mic_stop = mic.stop_fn.take();
-            let tap_rx   = tap.rx.clone();
-            let mic_rx   = mic.rx.clone();
+            let mic_clock = Arc::new(StreamClock::new(sample_rate));
+            let mic_done  = drain(mic.rx.clone(), Arc::clone(&mic_clock));
             drop(tap); drop(mic);
+            speaking::stats_begin();
 
             let stem         = output_dir.join(format!("{}-meeting", unix_secs()));
             let mixed_path   = stem.with_extension("wav");
@@ -251,6 +261,7 @@
             state.recording = Some(RecordingHandle {
                 _tap_stop: tap_stop,
                 _mic_stop: mic_stop,
+                others_clock: Arc::clone(&others_clock),
             });
             drop(state);
 
@@ -258,24 +269,10 @@
 
             let inner = Arc::clone(&self.inner);
             thread::spawn(move || {
-                // Drain tap and mic concurrently into separate PCM buffers
-                use std::sync::mpsc::sync_channel;
-                let (tap_tx, tap_done) = sync_channel::<Vec<i16>>(0);
-                let (mic_tx, mic_done) = sync_channel::<Vec<i16>>(0);
-
-                thread::spawn(move || {
-                    let mut pcm = Vec::new();
-                    for chunk in tap_rx { pcm.extend_from_slice(&chunk.pcm); }
-                    let _ = tap_tx.send(pcm);
-                });
-                thread::spawn(move || {
-                    let mut pcm = Vec::new();
-                    for chunk in mic_rx { pcm.extend_from_slice(&chunk.pcm); }
-                    let _ = mic_tx.send(pcm);
-                });
-
+                // Both arrive when the streams are stopped.
                 let others_pcm = tap_done.recv().unwrap_or_default();
                 let self_pcm   = mic_done.recv().unwrap_or_default();
+                let speaker_detection = speaking::stats_end();
 
                 if others_pcm.is_empty() && self_pcm.is_empty() {
                     // Nothing was captured. Still close out the recording so
@@ -299,6 +296,11 @@
                         others_path,
                         self_path,
                         app,
+                        timing: RecordingTiming {
+                            others: stream_timing(&others_clock),
+                            mic:    stream_timing(&mic_clock),
+                        },
+                        speaker_detection,
                     });
                 } else {
                     emit(&inner, &Event::Error { message: "failed to write WAV files".into() });
@@ -579,7 +581,16 @@
             }
 
             DetectionKind::SpeakerChanged => {
-                emit(inner, &Event::SpeakerChanged { speakers: det.speakers, app: det.app });
+                let audio_offset = det.at.and_then(|at| {
+                    let m = inner.meeting.lock().unwrap();
+                    let recording = m.recording.as_ref()?;
+                    Some(recording.others_clock.position(at).unwrap_or_default())
+                });
+                emit(inner, &Event::SpeakerChanged {
+                    speakers: det.speakers,
+                    app:      det.app,
+                    audio_offset,
+                });
             }
         }
     }
@@ -589,6 +600,31 @@
     fn emit(inner: &Arc<Inner>, event: &Event) {
         let handlers = inner.handlers.read().unwrap();
         for h in handlers.iter() { h(event); }
+    }
+
+    /// Collect a stream on its own thread.  The samples are delivered once the
+    /// stream stops.
+    fn drain(rx: crossbeam_channel::Receiver<AudioChunk>, clock: Arc<StreamClock>)
+        -> std::sync::mpsc::Receiver<Vec<i16>>
+    {
+        let (tx, done) = std::sync::mpsc::sync_channel(0);
+        thread::spawn(move || {
+            let mut pcm = Vec::new();
+            for chunk in rx {
+                clock.push(chunk.at, chunk.pcm.len());
+                pcm.extend_from_slice(&chunk.pcm);
+            }
+            let _ = tx.send(pcm);
+        });
+        done
+    }
+
+    fn stream_timing(clock: &StreamClock) -> StreamTiming {
+        StreamTiming {
+            started_at: clock.started_at(),
+            ended_at:   clock.ended_at(),
+            duration:   clock.duration(),
+        }
     }
 
     fn unix_secs() -> u64 {
